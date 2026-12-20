@@ -134,6 +134,8 @@ def obj(name):
 
 def gui_override():
     """Context for operators that need a window/3D view: empty headless or when none is open."""
+    if bpy.app.background:  # a window may exist but nothing draws
+        return {}
     wm = bpy.context.window_manager
     for window in wm.windows if wm else ():
         for area in window.screen.areas:

@@ -1,0 +1,134 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""File ops and look: confinement, round trips, outside references, File Output, restored settings."""
+
+import base64
+import json
+import os
+import tempfile
+
+import bpy
+from helpers import SceneTest, batch, call
+
+
+class FilesTest(SceneTest):
+    def setUp(self):
+        super().setUp()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        top = os.path.realpath(tmp.name)
+        self.home, self.outside = os.path.join(top, "home"), os.path.join(top, "outside")
+        os.makedirs(self.outside)
+        for key, value in (("BMCP_HOME", self.home), ("BMCP_WORK", None)):
+            old = os.environ.pop(key, None)
+            self.addCleanup(lambda k=key, o=old: os.environ.__setitem__(k, o) if o
+                            else os.environ.pop(k, None))
+            if value:
+                os.environ[key] = value
+        self.work = os.path.join(self.home, "work")
+        bpy.context.scene.render.engine = "BLENDER_WORKBENCH"
+
+    def secret_png(self, name="secret.png"):
+        img = bpy.data.images.new("tmp-secret", 4, 4)
+        path = os.path.join(self.outside, name)
+        img.save(filepath=path)
+        bpy.data.images.remove(img)
+        return path
+
+    def refused(self, *items):
+        with self.assertRaises(Exception) as cm:
+            batch(*items)
+        return str(cm.exception)
+
+    def test_save_is_confined(self):
+        out = batch(["save", {"path": "a.blend", "copy": True}])
+        self.assertTrue(os.path.isfile(os.path.join(self.work, "a.blend")), out)
+        self.assertIn("outside", self.refused(["save", {"path": "../x.blend", "copy": True}]))
+        self.refused(["save", {"path": os.path.join(self.outside, "x.blend"), "copy": True}])
+        self.refused(["save", {"path": "a.txt", "copy": True}])
+        self.assertFalse(os.listdir(self.outside))
+
+    def test_export_import_round_trip(self):
+        for ext in (".glb", ".gltf", ".fbx", ".obj", ".stl"):
+            batch(["export", {"path": "cube" + ext, "names": ["Cube"]}])
+            self.assertTrue(os.path.isfile(os.path.join(self.work, "cube" + ext)), ext)
+            before = len(bpy.data.objects)
+            out = batch(["import", {"path": "cube" + ext}])
+            self.assertGreater(len(bpy.data.objects), before, f"{ext}: {out}")
+        self.refused(["import", {"path": "missing.glb"}])
+        self.refused(["import", {"path": self.secret_png()}])
+
+    def test_gltf_uri_outside_is_unlinked(self):
+        secret = self.secret_png()
+        batch(["export", {"path": "m.gltf", "names": ["Cube"]}])
+        gltf_path = os.path.join(self.work, "m.gltf")
+        with open(gltf_path) as f:
+            doc = json.load(f)
+        doc["images"] = [{"uri": secret.replace("\\", "/")}]
+        doc["textures"] = [{"source": 0}]
+        doc["materials"] = [{"name": "M", "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}]
+        doc["meshes"][0]["primitives"][0]["material"] = 0
+        with open(gltf_path, "w") as f:
+            json.dump(doc, f)
+        out = batch(["import", {"path": "m.gltf"}])
+        self.assertIn("1 outside files unlinked", out)
+        self.assertFalse(any(os.path.basename(i.filepath) == "secret.png" for i in bpy.data.images))
+
+    def test_obj_mtl_map_outside_is_unlinked(self):
+        secret = self.secret_png()
+        os.makedirs(self.work, exist_ok=True)
+        with open(os.path.join(self.work, "t.mtl"), "w") as f:
+            f.write(f"newmtl M\nmap_Kd {secret}\n")
+        with open(os.path.join(self.work, "t.obj"), "w") as f:
+            f.write("mtllib t.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\n"
+                    "usemtl M\nf 1/1 2/2 3/3\n")
+        out = batch(["import", {"path": "t.obj"}])
+        self.assertIn("1 outside files unlinked", out)
+
+    def test_user_images_survive_an_import(self):
+        mine = bpy.data.images.load(self.secret_png("mine.png"))
+        batch(["export", {"path": "c.glb", "names": ["Cube"]}], ["import", {"path": "c.glb"}])
+        self.assertIn(mine, list(bpy.data.images))
+
+    def test_open_unlinks_outside_references(self):
+        bpy.data.images.load(self.secret_png()).use_fake_user = True
+        batch(["save", {"path": "ref.blend", "copy": True}])
+        out = batch(["open", {"path": "ref.blend"}])
+        self.assertIn("outside files unlinked", out)
+        self.assertFalse(any(os.path.basename(i.filepath) == "secret.png" for i in bpy.data.images))
+        self.refused(["open", {"path": os.path.join(self.outside, "x.blend")}])
+
+    def test_render_writes_inside_and_restores_settings(self):
+        r = bpy.context.scene.render
+        before = (r.filepath, r.resolution_x, r.resolution_y, r.image_settings.file_format)
+        out = batch(["render", {"path": "r.png", "res": [64, 48]}])
+        self.assertTrue(os.path.isfile(os.path.join(self.work, "r.png")), out)
+        self.assertIn("64x48", out)
+        self.assertEqual(before, (r.filepath, r.resolution_x, r.resolution_y,
+                                  r.image_settings.file_format))
+        self.refused(["render", {"path": "r.exr"}])
+        self.refused(["render", {"path": "r.png", "res": [1, 1]}])
+
+    def test_file_output_outside_blocks_render(self):
+        scene = bpy.context.scene
+        tree = bpy.data.node_groups.new("comp", "CompositorNodeTree")
+        scene.compositing_node_group = tree
+        node = tree.nodes.new("CompositorNodeOutputFile")
+        attr = "directory" if hasattr(node, "directory") else "base_path"
+        setattr(node, attr, self.outside)
+        self.assertIn("File Output", self.refused(["render", {"path": "r.png", "res": [32, 32]}]))
+        self.assertFalse(os.listdir(self.outside))
+
+    def test_look_headless(self):
+        r = bpy.context.scene.render
+        before = (r.engine, r.resolution_x, r.use_compositing)
+        text = call("look", max=128)
+        path = text.split(" ")[0]
+        self.assertTrue(path.startswith(os.path.join(self.home, "tmp")), text)
+        self.assertTrue(os.path.isfile(path))
+        self.assertIn("128x72", text)
+        self.assertEqual(before, (r.engine, r.resolution_x, r.use_compositing))
+        inline = call("look", max=64, inline=True)
+        self.assertTrue(base64.b64decode(inline["image"]).startswith(b"\xff\xd8"))
+        self.assertEqual(inline["mime"], "image/jpeg")
+        with self.assertRaises(ValueError):
+            call("look", max=5000)
