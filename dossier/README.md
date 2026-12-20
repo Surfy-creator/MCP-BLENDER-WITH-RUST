@@ -178,7 +178,7 @@ stopped by the API's cyber safeguards before its verdict; a narrower review (cod
 normal use, no attack files) gave **continue**: Function 8, Code quality 8, Security 8,
 Workspace 9, goal items 8.6. Its points (OBJ material files on another drive, `/name.mtl`,
 `//` outside texture lines refused, docs) are fixed. One more, pre-dating 0.1.1: a Windows
-NT-namespace path (`\\??\\UNC\\host\\share`) passed the network check of every path and reached
+NT-namespace path (`\??\UNC\host\share`) passed the network check of every path and reached
 `realpath()`, which opens it; `?` and `*`, never valid in Windows file names, are now refused first
 (test patches `realpath` to fail if it is reached).
 
