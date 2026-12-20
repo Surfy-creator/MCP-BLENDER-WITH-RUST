@@ -144,4 +144,4 @@ def gui_override():
 
 
 # Op modules register themselves on import.
-from . import edits, files, scene  # noqa: F401
+from . import edits, files, props, scene  # noqa: F401
