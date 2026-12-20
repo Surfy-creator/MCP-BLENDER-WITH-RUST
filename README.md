@@ -30,7 +30,7 @@ output in total. Operations go in batches (`ops`), the details of each op are fe
 |---|---|
 | Arbitrary code from any local process (unauthenticated socket) | Loopback only, ephemeral port, mutual HMAC handshake bound to both nonces and roles; length-prefixed, capped frames; nothing runs before both sides prove the session key |
 | Code execution through a tool | `py` is **off by default**; off / ask / on is set only in Blender's add-on preferences, never over the socket; every call, refused ones included, is logged before it runs |
-| File read/write anywhere (path traversal, linked files) | Every path is resolved (symlinks, junctions) and confined to allowed folders; UNC, device and drive-relative paths refused; a glTF's buffers and images must sit in allowed folders too; other external references of loaded files are stripped |
+| File read/write anywhere (path traversal, linked files) | Every path is resolved (symlinks, junctions) and confined to allowed folders; UNC, device and drive-relative paths refused; a glTF's buffers and images must sit in allowed folders too; other external references of loaded files are stripped (an OBJ's material file is still read first: see the dossier) |
 | Network exposure, telemetry, downloads | No HTTP, URL or telemetry code in bmcp or the extension (checked by the gate) |
 
 The threat model is in [docs/02](docs/02_Specification_v1.md).

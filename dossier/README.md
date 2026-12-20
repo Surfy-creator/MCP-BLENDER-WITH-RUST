@@ -110,7 +110,7 @@ Each batch was verified by an independent agent that did not see the author's as
 | B4 after fixes | 9 | 8 | 8 | 9 | continue |
 | Final audit (`f735b10`) | 8 | 8 | 7 | 9 | continue, average 8.1 |
 | Re-check (`3f402a7`) | 7 | 7 | 6 | 8 | fix: the glTF check could be bypassed |
-| Final | see [the last check](#last-check) | | | | |
+| Last check (`f933f69`) | 8 | 8 | 8 | 9 | **continue**, average 8.4; goal items 9.0 |
 
 ### Final audit and re-check
 
@@ -133,14 +133,41 @@ what was done:
 | Low | Each `bmcp headless` left a copy of the add-on in the temp folder | one reused folder per user |
 | Low | Confinement code needs Blender 5 data (compositor node groups, `strips_all`, File Output paths) | minimum raised to Blender 5.0 |
 | Low | Home folder logic written twice in the extension | one function |
-| Low | Docs: CI scope, no-egress scope, `initialize` size; undo screenshot not showing the torus | corrected; screenshots retaken |
+| Low | Docs: CI scope, no-egress scope, `initialize` size; undo screenshot not showing the torus | corrected; first screenshot retaken |
 
 Open lows: some RNA checks are duplicated between `prop` and `mod set`; no tracked ruff
 configuration.
 
 ### Last check
 
-Filled in with the scores of the independent check run on the release commit.
+A third independent verifier, on `f933f69`: gate 9/9, `cargo test -- --ignored` 13 passed
+(117 tests inside Blender), `cargo audit` and gitleaks clean. 69 glTF/GLB escape attempts
+(`data:` without base64, backslashes, mixed and double percent-encoding, UNC and `\\?\` paths,
+drive-relative, over-long names, junctions, alternate data streams, 8.3 names, images by URI and
+by buffer view): every one that would open a file is refused before the importer runs; inside
+files, base64 data and GLB chunks still import. The py log stays out of saves headless and in
+the GUI; nothing is left in the temp folder. No critical, high or medium finding.
+
+| # | Goal item | Score |
+|---|---|---:|
+| 1 | Loopback HMAC bridge, attacks run nothing | 9 |
+| 2 | CVE classes closed | 8 |
+| 3 | MCP, 5 tools, 1,336 B + 190 B, `--compat` 2,731 B | 10 |
+| 4 | Ops batch for the whole modelling range, one undo step | 9 |
+| 5 | Scene reads, factory summary 122 B | 10 |
+| 6 | look | 9 |
+| 7 | CLI = MCP, `--compat` names | 9 |
+| 8 | Reference scenario 2,840 B | 9 |
+| 9 | install, doctor, live GUI | 9 |
+| 10 | README, guide, dossier | 8 |
+
+Open lows, for the next release:
+- an OBJ's `mtllib` may name a material file outside the allowed folders; its colour values are
+  read (glTF is checked before import, OBJ only scrubbed after);
+- `<bmcp home>/addon` is on Blender's import path for `bmcp headless`: a file another process of
+  the same user plants there runs without the py gate (keep `BMCP_HOME` private, as the guide says);
+- the headless log test depends on the temp path spelling;
+- duplicated RNA checks and install expressions; no tracked ruff configuration.
 
 ## Residual risks
 
@@ -148,5 +175,5 @@ Filled in with the scores of the independent check run on the release commit.
   queue, not by a human hand; the 300 s client timeout was tested with a short timeout.
 - `py` in *On* mode runs any code with the user's rights: by design, for trusted sessions only.
 - The headless stop after 5 s may cut a save or export that is still writing.
-- Tested on Windows 11 with Blender 5.3.1; Blender 5.0-5.2 untested; Linux and macOS run the
-  non-Blender tests in CI only.
+- Tested on Windows 11 with Blender 5.3.1; Blender 5.0-5.2 untested; CI runs the non-Blender
+  tests on Linux and Windows; macOS untested.
