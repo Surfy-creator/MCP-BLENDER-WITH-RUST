@@ -165,10 +165,10 @@ Its four lows were fixed in 0.1.1:
 
 | Low (0.1.0) | 0.1.1 |
 |---|---|
-| An OBJ's `mtllib` could name a material file outside the allowed folders; its colours were read | every `mtllib` name (whole, and each space-separated part, continuation lines joined) is confined before import; a test imports an inside .mtl (control) and refuses four outside forms |
-| `<bmcp home>/addon` was on Blender's import path: a module planted beside `bmcp/` ran at `bmcp headless` start, outside the py gate | the package is loaded from its own path, the folder never goes on `sys.path`, no bytecode is written; staging deletes every file that is not the add-on's; folders 0700 on Unix; a Blender test plants `difflib.py`, `json.py` and others and fails on 0.1.0 |
+| An OBJ's `mtllib` could name a material file outside the allowed folders; its colours were read the OBJ is read the way Blender 5.3.1's C++ reader reads it (lines end on `\n` only, a backslash then bytes ≤ 0x20 continues the line, any byte ≤ 0x20 is white space, outer quotes dropped, cut at NUL, joined to the OBJ's folder, paths over 1,024 bytes refused); each named file that exists, and the one named like the OBJ, is confined before import. Nine forms the raw importer was seen reading from outside (plain, backslashes, quoted, control byte before the keyword, continuations with spaces or CRs, NUL, no final newline) are refused; absolute and missing names, which Blender never reads, still import. A second check found the first version of this fix incomplete (a control byte, quotes and continuations got through) |
+| `<bmcp home>/addon` was on Blender's import path: a module planted beside `bmcp/` ran at `bmcp headless` start, outside the py gate | the package is loaded from its own path, the folder never goes on `sys.path`, no bytecode is written; staging deletes every file that is not the add-on's, never through a link (a linked `addon` or `addon/bmcp` is refused, a link inside is removed, files are replaced by rename so a hard link is not written through: unit test with real junctions); folders 0700 on Unix; a Blender test plants `difflib.py`, `json.py` and others and fails on 0.1.0 |
 | The headless log test depended on the temp path spelling | it saves a copy and reads that |
-| Duplicated install expressions; no ruff configuration | one Python snippet for "enabled"; `ruff.toml` tracked |
+| No ruff configuration | `ruff.toml` tracked (the install keeps two "enabled" checks on purpose: the enable step checks the exact module it enabled, doctor accepts bmcp from any repository) |
 
 The license texts are in the repository: `LICENSE-MIT`, `LICENSE-APACHE` and `addon/bmcp/LICENSE`
 (GPL-3.0, from gnu.org), the last one shipped inside the extension.

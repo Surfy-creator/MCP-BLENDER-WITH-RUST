@@ -361,26 +361,67 @@ class FilesTest(SceneTest):
         self.gltf("emb.gltf", "data:application/octet-stream;base64," + "A" * 48)
         self.assertIn("1 objects: Leak", str(batch(["import", {"path": "emb.gltf"}])))
 
-    def obj(self, mtllib):
+    def obj(self, mtllib, raw=None):
         os.makedirs(self.work, exist_ok=True)
-        with open(os.path.join(self.work, "o.obj"), "w") as f:
-            f.write(f"mtllib {mtllib}\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl M\nf 1 2 3\n")
+        body = raw if raw is not None else f"mtllib {mtllib}\n".encode()
+        with open(os.path.join(self.work, "o.obj"), "wb") as f:
+            f.write(b"v 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl M\nf 1 2 3\n" + body)  # body ends the file
+
+    def red(self):
+        mat = bpy.data.materials.get("M")
+        return mat and mat.node_tree.nodes["Principled BSDF"].inputs[0].default_value[0]
 
     def test_obj_mtllib_inside_is_read(self):
-        self.obj("m.mtl")
+        os.makedirs(self.work, exist_ok=True)
         with open(os.path.join(self.work, "m.mtl"), "w") as f:
             f.write("newmtl M\nKd 0.11 0.22 0.33\n")
-        batch(["import", {"path": "o.obj"}])
-        color = bpy.data.materials["M"].node_tree.nodes["Principled BSDF"].inputs[0].default_value
-        self.assertAlmostEqual(color[0], 0.11, places=2)  # control: the importer reads the mtl
+        for name in ("m.mtl", '"m.mtl"', "sub/../m.mtl"):
+            self.obj(name)
+            batch(["import", {"path": "o.obj"}])
+            self.assertAlmostEqual(self.red(), 0.11, places=2, msg=name)  # the importer reads it
+            bpy.data.materials.remove(bpy.data.materials["M"])
 
     def test_obj_mtllib_outside_is_refused(self):
         with open(os.path.join(self.outside, "secret.mtl"), "w") as f:
             f.write("newmtl M\nKd 0.11 0.22 0.33\n")
-        for name in ("../../outside/secret.mtl", "..\\..\\outside\\secret.mtl",
-                     os.path.join(self.outside, "secret.mtl"), "ok.mtl ../../outside/secret.mtl"):
-            self.obj(name)
-            with self.assertRaises(BatchError, msg=name):
+        up = b"../../outside/secret.mtl"
+        # The forms Blender's reader turns into that path: plain, backslashes, quoted, a control
+        # byte before the keyword, a continuation with spaces, tabs or a CR before the newline.
+        for raw in (
+            b"mtllib " + up + b"\n",
+            b"mtllib ..\\..\\outside\\secret.mtl\n",
+            b'mtllib "' + up + b'"\n',
+            b"\x01mtllib " + up + b"\n",
+            b"\tmtllib\x01" + up + b"\n",
+            b"mtllib \\\r\r\n" + up + b"\n",
+            b"mtllib \\ \n" + up + b"\n",
+            b"mtllib " + up + b"\x00ignored\n",
+            b"mtllib " + up,
+        ):
+            self.obj(None, raw)
+            with self.assertRaises(BatchError, msg=raw):
                 batch(["import", {"path": "o.obj"}])
-            self.assertNotIn("M", bpy.data.materials, name)
+            self.assertIsNone(self.red(), raw)
 
+    def test_obj_mtllib_that_blender_never_reads_still_imports(self):
+        with open(os.path.join(self.outside, "secret.mtl"), "w") as f:
+            f.write("newmtl M\nKd 0.11 0.22 0.33\n")
+        # Blender joins even an absolute name to the OBJ's folder; a missing file is skipped.
+        for name in (os.path.join(self.outside, "secret.mtl"), "missing.mtl"):
+            self.obj(name)
+            batch(["import", {"path": "o.obj"}])
+            self.assertNotEqual(self.red(), 0.11, name)
+            for m in list(bpy.data.materials):
+                bpy.data.materials.remove(m)
+
+    def test_obj_default_mtl_link_outside_is_refused(self):
+        with open(os.path.join(self.outside, "secret.mtl"), "w") as f:
+            f.write("newmtl M\nKd 0.11 0.22 0.33\n")
+        self.obj(None, b"")
+        link = os.path.join(self.work, "o.mtl")
+        try:
+            os.symlink(os.path.join(self.outside, "secret.mtl"), link)
+        except OSError:
+            self.skipTest("no symlink privilege")
+        with self.assertRaises(BatchError):
+            batch(["import", {"path": "o.obj"}])

@@ -82,12 +82,14 @@ When the log cannot be written, nothing runs.
 Relative paths land in the work folder (`<bmcp home>/work`; set `BMCP_WORK` to choose another).
 Allowed: that folder, bmcp's temp folder and the folder of the open .blend. Anything else —
 other folders, `..`, network or device paths, links that lead out — is refused. A glTF whose
-buffers or images point outside those folders is refused; other files you import or open
-through bmcp lose their references to files outside them.
+buffers or images, or an OBJ whose material files (`mtllib`), point outside those folders is
+refused; other files you import or open through bmcp lose their references to files outside
+them.
 
 bmcp home: `%LOCALAPPDATA%\bmcp` on Windows, `~/.local/state/bmcp` elsewhere, or `BMCP_HOME`.
 It holds the session keys: keep it in a folder only you can read (on Windows bmcp relies on
-the folder's permissions; never point `BMCP_HOME` at a shared folder).
+the folder's permissions; never point `BMCP_HOME` at a shared folder). bmcp refuses to stage its add-on into
+`<bmcp home>/addon` when that folder, or `addon/bmcp`, is a link.
 
 ## 5. Skills written for the community MCP
 

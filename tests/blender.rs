@@ -420,7 +420,8 @@ fn headless_imports_nothing_planted_beside_the_add_on() {
         "open({:?}, 'w').write('x')\n",
         marker.to_string_lossy().replace('\\', "/")
     );
-    for name in ["difflib.py", "json.py", "typing.py", "re.py", "enum.py"] {
+    // difflib: imported by the add-on after it is loaded (json and the like are loaded earlier).
+    for name in ["difflib.py", "sitecustomize.py", "bmcp.py"] {
         std::fs::write(addon.join(name), &plant).unwrap();
     }
     std::fs::write(addon.join("bmcp").join("stray.py"), &plant).unwrap();

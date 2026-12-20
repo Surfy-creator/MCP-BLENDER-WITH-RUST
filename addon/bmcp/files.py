@@ -267,22 +267,58 @@ def _check_gltf_uris(p):
         confine(os.path.join(os.path.dirname(p), _uri_to_path(uri)))
 
 
+# Blender's OBJ reader (io/wavefront_obj/importer/obj_import_file_reader.cc, 5.3.1), mirrored:
+# lines end on \n only; a backslash followed by bytes <= 0x20 up to the \n continues the line;
+# every byte <= 0x20 is white space; `mtllib` takes the rest of the line, trimmed of " \t\r\n",
+# outer quotes dropped, cut at a NUL, joined to the OBJ's folder and normalised.
+_CONTINUATION = re.compile(rb"\\[\x00-\x09\x0b-\x20]*\Z")
+_PATH_MAX = 1024  # FILE_MAX: a longer join would be truncated by Blender, so it is refused
+
+
+def _obj_lines(data):
+    line = b""
+    for part in data.split(b"\n"):
+        cont = _CONTINUATION.search(part)
+        if cont:
+            line += part[: cont.start()] + b" "
+            continue
+        yield line + part
+        line = b""
+    if line:
+        yield line
+
+
+def _mtllib_names(data):
+    for line in _obj_lines(data):
+        line = line.lstrip(bytes(range(33)))
+        if len(line) >= 7 and line[:6] == b"mtllib" and line[6] <= 0x20:
+            name = line[7:].strip(b" \t\r\n")
+            if len(name) > 2 and name[:1] == name[-1:] == b'"':
+                name = name[1:-1]
+            yield name.split(b"\0", 1)[0]
+
+
 def _check_obj_mtllibs(p):
-    """The OBJ importer reads each `mtllib` material file, values included, before anything can
-    be scrubbed: the whole name, and each space-separated part of it, must sit under the allowed
-    folders (backslash line continuations joined)."""
-    with open(p, encoding="utf-8", errors="replace") as f:
-        line = ""
-        for raw in f:
-            line += raw.rstrip("\r\n")
-            if line.endswith("\\"):
-                line = line[:-1] + " "
-                continue
-            words = line.split(None, 1)
-            if len(words) == 2 and words[0] == "mtllib":
-                for name in {words[1].strip(), *words[1].split()}:
-                    confine(os.path.join(os.path.dirname(p), name.replace("\\", "/")))
-            line = ""
+    """The OBJ importer reads each `mtllib` material file, and the one named like the OBJ,
+    before anything can be scrubbed: each one that exists must sit under the allowed folders."""
+    with open(p, "rb") as f:
+        data = f.read()
+    names = list(_mtllib_names(data)) if b"mtllib" in data else []
+    names.append(os.path.basename(os.path.splitext(p)[0] + ".mtl").encode())
+    folder = os.path.dirname(p).rstrip("\\/")
+    for raw in names:
+        try:
+            name = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            raise ValueError("refused: an mtllib name is not UTF-8") from None
+        if not name:
+            continue
+        joined = folder + "/" + name.lstrip("\\/" if os.name == "nt" else "/")
+        if len(joined.encode()) >= _PATH_MAX:
+            raise ValueError("refused: an mtllib name is too long")
+        path = os.path.normpath(joined)
+        if os.path.lexists(path):
+            confine(path)
 
 
 def _uri_to_path(uri):
