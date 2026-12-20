@@ -2,15 +2,18 @@
 //! (every byte here is loaded into the model's context at each session).
 
 use crate::bridge::Client;
+use crate::compat;
 use serde_json::{Value, json};
 
 pub struct Tool {
     pub name: &'static str,
     /// Add-on op that serves the tool.
-    op: &'static str,
-    description: &'static str,
-    schema: &'static str,
-    read_only: bool,
+    pub(crate) op: &'static str,
+    pub(crate) description: &'static str,
+    pub(crate) schema: &'static str,
+    pub(crate) read_only: bool,
+    /// The op's arguments from the tool's (`Ok`: the same).
+    pub(crate) args: fn(Value) -> Result<Value, String>,
 }
 
 pub const INSTRUCTIONS: &str = "Drives the Blender running on this PC. Read with scene, \
@@ -24,6 +27,7 @@ pub const TOOLS: [Tool; 5] = [
         description: "Read the scene: summary by default.",
         schema: r#"{"type":"object","properties":{"filter":{"type":"string","description":"name glob or type"},"fields":{"type":"string","description":"comma list, see help scene"},"limit":{"type":"integer"},"since":{"type":"integer","description":"only changes after this rev"}}}"#,
         read_only: true,
+        args: Ok,
     },
     Tool {
         name: "ops",
@@ -31,6 +35,7 @@ pub const TOOLS: [Tool; 5] = [
         description: "Run ops as one undo step: [[op,{args}],…].",
         schema: r#"{"type":"object","properties":{"ops":{"type":"array","items":{"type":"array"}}},"required":["ops"]}"#,
         read_only: false,
+        args: Ok,
     },
     Tool {
         name: "look",
@@ -38,6 +43,7 @@ pub const TOOLS: [Tool; 5] = [
         description: "Picture of the view, saved to a file; inline:true returns a JPEG.",
         schema: r#"{"type":"object","properties":{"camera":{"type":"string"},"max":{"type":"integer"},"inline":{"type":"boolean"}}}"#,
         read_only: true,
+        args: Ok,
     },
     Tool {
         name: "py",
@@ -45,6 +51,7 @@ pub const TOOLS: [Tool; 5] = [
         description: "Run Python (only if enabled in Blender); return data in `result`.",
         schema: r#"{"type":"object","properties":{"code":{"type":"string"}},"required":["code"]}"#,
         read_only: false,
+        args: Ok,
     },
     Tool {
         name: "help",
@@ -52,12 +59,18 @@ pub const TOOLS: [Tool; 5] = [
         description: "List ops, or one op's args.",
         schema: r#"{"type":"object","properties":{"op":{"type":"string"}}}"#,
         read_only: true,
+        args: Ok,
     },
 ];
 
-pub fn list() -> Value {
-    let tools: Vec<Value> = TOOLS
-        .iter()
+/// The tools a server offers: the core five, then the `--compat` names when asked.
+pub fn profile(compat: bool) -> impl Iterator<Item = &'static Tool> {
+    let extra: &'static [Tool] = if compat { &compat::TOOLS } else { &[] };
+    TOOLS.iter().chain(extra)
+}
+
+pub fn list(compat: bool) -> Value {
+    let tools: Vec<Value> = profile(compat)
         .map(|t| {
             let mut v = json!({
                 "name": t.name,
@@ -102,10 +115,10 @@ impl From<Value> for Output {
     }
 }
 
-/// Runs a tool against the default Blender; the text is what both MCP and the CLI print.
+/// Runs a tool (core or compat name) against the default Blender; the text is what both MCP
+/// and the CLI print.
 pub fn call(name: &str, args: Value) -> Result<Output, String> {
-    let tool = TOOLS
-        .iter()
+    let tool = profile(true)
         .find(|t| t.name == name)
         .ok_or("unknown tool; tools: scene ops look py help")?;
     let args = match args {
@@ -113,10 +126,11 @@ pub fn call(name: &str, args: Value) -> Result<Output, String> {
         Value::Object(_) => args,
         _ => return Err("arguments must be an object".into()),
     };
+    let args = (tool.args)(args)?;
     Client::connect_default()
         .and_then(|mut c| c.call(tool.op, args))
-        .map(|v| match tool.name {
-            "look" => Output::from(v), // only look may return an image
+        .map(|v| match tool.op {
+            "look" => Output::from(v), // only the look op may return an image
             _ => Output {
                 text: render(v),
                 image: None,
@@ -126,7 +140,7 @@ pub fn call(name: &str, args: Value) -> Result<Output, String> {
 }
 
 /// At most `max` bytes, cut on a character boundary.
-fn clip(s: &str, max: usize) -> String {
+pub(crate) fn clip(s: &str, max: usize) -> String {
     let mut end = s.len().min(max);
     while !s.is_char_boundary(end) {
         end -= 1;
@@ -150,8 +164,23 @@ mod tests {
 
     #[test]
     fn schemas_parse_and_list_is_deterministic() {
-        assert_eq!(list().to_string(), list().to_string());
-        assert_eq!(list()["tools"].as_array().unwrap().len(), 5);
+        assert_eq!(list(false).to_string(), list(false).to_string());
+        assert_eq!(list(false)["tools"].as_array().unwrap().len(), 5);
+    }
+
+    #[test]
+    fn compat_list_extends_the_default_one() {
+        let (core, all) = (list(false)["tools"].clone(), list(true)["tools"].clone());
+        assert_eq!(all.as_array().unwrap()[..5], core.as_array().unwrap()[..]);
+        assert_eq!(all.as_array().unwrap().len(), 5 + compat::TOOLS.len());
+    }
+
+    #[test]
+    fn compat_args_are_checked_before_any_connection() {
+        let e = call("get_object_info", json!({"name": 3})).unwrap_err();
+        assert!(e.starts_with("name must be"), "{e}");
+        let e = call("get_object_info", Value::Null).unwrap_err();
+        assert!(e.starts_with("name must be"), "{e}");
     }
 
     #[test]

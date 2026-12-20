@@ -134,10 +134,11 @@ fn bmcp(home: &Home, args: &[&str]) -> std::process::Output {
         .unwrap()
 }
 
-/// One stdio MCP session: each request line in, every reply line out.
-fn mcp_session(home: &Home, requests: &[Value]) -> Vec<Value> {
+/// One stdio MCP session (`bmcp mcp` plus `flags`): each request line in, every reply out.
+fn mcp_session(home: &Home, flags: &[&str], requests: &[Value]) -> Vec<Value> {
     let mut child = Command::new(env!("CARGO_BIN_EXE_bmcp"))
         .arg("mcp")
+        .args(flags)
         .env("BMCP_HOME", &home.dir)
         .env_remove("BMCP_PID")
         .stdin(Stdio::piped())
@@ -171,6 +172,7 @@ fn mcp_and_cli_give_the_same_text() {
     };
     let replies = mcp_session(
         &home,
+        &[],
         &[
             json!({"jsonrpc":"2.0","id":0,"method":"initialize",
                 "params":{"protocolVersion":"2025-11-25","capabilities":{},
@@ -365,7 +367,7 @@ fn reference_scenario_bytes() {
                 "params":{"name":name,"arguments":args}})
         })
         .collect();
-    let replies = mcp_session(&home, &requests);
+    let replies = mcp_session(&home, &[], &requests);
     let mut total = 0;
     for ((name, args), reply) in steps.iter().zip(&replies) {
         let text = reply["result"]["content"][0]["text"].as_str().unwrap_or("");
@@ -413,4 +415,109 @@ fn headless_blender_dies_with_bmcp() {
         std::thread::sleep(Duration::from_millis(200));
     }
     assert!(Client::connect(&session).is_err(), "Blender still serving");
+}
+
+/// `bmcp install` into a throwaway Blender profile, then `bmcp doctor` against it.
+#[test]
+#[ignore = "needs BLENDER_EXE"]
+fn install_then_doctor_in_a_temp_profile() {
+    let mut home = Home::new("install");
+    let dir = home.dir.clone();
+    let profile = dir.join("profile");
+    std::fs::create_dir(&profile).unwrap();
+    let run = |cmd: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_bmcp"))
+            .arg(cmd)
+            .env("BMCP_HOME", &dir)
+            .env("BLENDER_USER_RESOURCES", &profile)
+            .env("BLENDER_EXE", blender_exe())
+            .env("USERPROFILE", &dir) // ~/.claude.json of this test only
+            .env("HOME", &dir)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        eprintln!(
+            "bmcp {cmd}:\n{text}{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        (out.status.success(), text)
+    };
+    let (ok, text) = run("install");
+    assert!(ok && text.contains("ok   install") && text.contains("claude mcp add"));
+    let installed = profile.join("extensions/user_default/bmcp/__init__.py");
+    assert!(installed.is_file(), "not in the temp profile");
+
+    home.spawn();
+    let dead = home.spawn();
+    home.kill(dead.pid); // its session file stays behind
+    let (ok, text) = run("doctor");
+    assert!(!ok, "not registered yet: doctor must fail");
+    assert!(
+        text.contains("2 file(s), 1 live, 1 stale removed"),
+        "{text}"
+    );
+    assert!(!dead.path.exists());
+    let fails: Vec<&str> = text.lines().filter(|l| l.starts_with("FAIL")).collect();
+    assert!(
+        fails.len() == 1 && fails[0].contains("Claude Code"),
+        "{text}"
+    );
+    assert!(text.contains("ok   extension") && text.contains("ok   ping"));
+    assert!(text.lines().all(|l| l.chars().count() <= 100));
+
+    let claude = r#"{"mcpServers":{"bmcp":{"command":"bmcp","args":["mcp"]}}}"#;
+    std::fs::write(dir.join(".claude.json"), claude).unwrap();
+    let (ok, text) = run("doctor");
+    assert!(ok && text.contains("(user scope)"), "{text}");
+}
+
+/// The `--compat` names reach the right ops; `get_object_info` names one object even when
+/// the name spells a type (`Camera`).
+#[test]
+#[ignore = "needs BLENDER_EXE"]
+fn compat_tools_against_real_blender() {
+    let mut home = Home::new("compat");
+    home.spawn();
+    let call = |id: u32, name: &str, args: Value| {
+        json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+            "params":{"name":name,"arguments":args}})
+    };
+    let setup = json!({"ops": [
+        ["add", {"type": "camera", "name": "Cam2"}],
+        ["prop", {"on": "@render", "path": "engine", "value": "BLENDER_WORKBENCH"}],
+        ["prop", {"on": "@render", "path": "resolution_x", "value": 160}],
+        ["prop", {"on": "@render", "path": "resolution_y", "value": 90}]]});
+    let replies = mcp_session(
+        &home,
+        &["--compat"],
+        &[
+            json!({"jsonrpc":"2.0","id":0,"method":"tools/list"}),
+            call(1, "ops", setup),
+            call(2, "get_object_info", json!({"name": "Camera"})),
+            call(3, "get_objects_summary", json!({})),
+            call(4, "get_scene_info", json!({})),
+            call(5, "get_viewport_screenshot", json!({"max_size": 128})),
+            call(6, "render_thumbnail_to_path", json!({"path": "thumb.png"})),
+            call(7, "execute_blender_code", json!({"code": "result = 1"})),
+        ],
+    );
+    let text = |i: usize| replies[i]["result"]["content"][0]["text"].as_str().unwrap();
+    for (i, r) in replies.iter().enumerate().skip(1) {
+        eprintln!("reply {i} ({} bytes): {}", r.to_string().len(), text(i));
+        assert!(i == 7 || r["result"]["isError"] != true, "{}", text(i));
+    }
+    assert_eq!(replies[0]["result"]["tools"].as_array().unwrap().len(), 12);
+    let rows: Vec<&str> = text(2).lines().skip(2).collect(); // after header and columns
+    assert!(
+        rows.len() == 1 && rows[0].starts_with("Camera"),
+        "{}",
+        text(2)
+    );
+    assert!(text(3).contains("Cam2") && text(3).contains("Cube"));
+    assert_eq!(replies[5]["result"]["content"][1]["type"], "image");
+    assert!(home.dir.join("work").join("thumb.png").is_file());
+    // py is off in a headless Blender started without --py on.
+    assert_eq!(replies[7]["result"]["isError"], true);
+    assert!(text(7).contains("py is off"), "{}", text(7));
 }
