@@ -23,7 +23,7 @@ from .ops import gui_override, tool, undo_step
 from .server import BatchError, Deferred, short_error
 
 LOG_TEXT, PENDING_TEXT, LOG_FILE = "bmcp-py-log", "bmcp-py-pending", "py-log.txt"
-LOG_LINES, LOG_BYTES = 500, 1 << 20
+LOG_LINES, LOG_BYTES, LOG_KEEP = 500, 1 << 20, 3  # mirror lines, file size, old files kept
 MAX_CODE, MAX_OUT, MAX_RESULT = 1 << 20, 4000, 16000
 COOLDOWN = 10.0  # seconds after the user refuses during which new ask calls are refused
 OFF = "py is off: turn it on in Blender > Preferences > Add-ons > bmcp (never over the socket)"
@@ -71,7 +71,9 @@ def run(code):
         with contextlib.redirect_stdout(out):
             exec(compile(code, "<bmcp py>", "exec"), ns)  # noqa: S102 — the point of py, gated above
     except BaseException as e:  # noqa: BLE001 — user code: any error (SystemExit too) is the answer
-        raise PyError(f"{_where(e)}{type(e).__name__}: {e}") from None
+        printed = out.getvalue().strip()
+        seen = f" | stdout …{printed[-60:]!r}" if printed else ""  # what it printed before failing
+        raise PyError(f"{_where(e)}{type(e).__name__}: {str(e)[:100]}{seen}") from None
     finally:
         undo_step("bmcp: py")
     return _answer(ns.get("result"), out.getvalue())
@@ -118,7 +120,10 @@ def audit(current, decision, code):
     path = log_path()
     os.makedirs(os.path.dirname(path), exist_ok=True)
     if os.path.exists(path) and os.path.getsize(path) > LOG_BYTES:
-        os.replace(path, path + ".old")
+        for n in range(LOG_KEEP - 1, 0, -1):  # py-log.txt.1 → .2 → .3: refusals cannot flush runs
+            if os.path.exists(f"{path}.{n}"):
+                os.replace(f"{path}.{n}", f"{path}.{n + 1}")
+        os.replace(path, path + ".1")
     with open(path, "a", encoding="utf-8") as f:
         f.write(line + "\n")
     _last[0] = line
@@ -210,9 +215,10 @@ def answer(accepted, why="refused by the user"):
 
 @bpy.app.handlers.persistent
 def on_load_post(*_args):
-    """An opened .blend may carry its own `bmcp-py-log`: show the record instead."""
+    """An opened .blend that carries a `bmcp-py-log` shows the record instead. A file without one
+    gets none: the log of other projects must not travel in files the user shares."""
     path = log_path()
-    if os.path.exists(path):
+    if LOG_TEXT in bpy.data.texts and os.path.exists(path):
         _mirror(path)
 
 

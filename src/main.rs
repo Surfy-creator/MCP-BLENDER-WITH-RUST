@@ -50,14 +50,14 @@ fn cli_tool(tool: &str, arg: Option<&str>) -> Result<(), String> {
             }
         }
     };
-    println!("{}", tools::call(tool, args)?.text);
+    bmcp::say!("{}", tools::call(tool, args)?.text);
     Ok(())
 }
 
 fn ping() -> Result<(), String> {
     let mut c = Client::connect_default()?;
     let v = c.call("ping", json!({}))?;
-    println!("pid {} · {}", c.pid, tools::render(v));
+    bmcp::say!("pid {} · {}", c.pid, tools::render(v));
     Ok(())
 }
 

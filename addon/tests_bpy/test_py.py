@@ -113,6 +113,25 @@ class PyTest(SceneTest):
             self.py("a = 1\nraise ValueError('x' * 300)")
         self.assertTrue(str(cm.exception).startswith("line 2: ValueError: xxx"))
 
+    def test_error_keeps_what_was_printed(self):
+        os.environ["BMCP_PY"] = "on"
+        with self.assertRaises(pyexec.PyError) as cm:
+            self.py("print('step 1 done')\nraise ValueError('boom')")
+        self.assertEqual(str(cm.exception), "line 2: ValueError: boom | stdout …'step 1 done'")
+
+    def test_log_keeps_three_old_files(self):
+        path = pyexec.log_path()
+        for n in range(5):  # five rotations
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(f"gen{n}\n" + "x" * pyexec.LOG_BYTES)
+            pyexec.audit("on", "run", "x = 1")
+        kept = sorted(os.listdir(os.path.dirname(path)))
+        self.assertEqual([k for k in kept if k.startswith("py-log")],
+                         ["py-log.txt", "py-log.txt.1", "py-log.txt.2", "py-log.txt.3"])
+        with open(path + ".3", encoding="utf-8") as f:
+            self.assertTrue(f.read().startswith("gen2"))
+
     def test_bad_code_is_logged_too(self):
         with self.assertRaises(ValueError):
             call("py", code=3)
@@ -162,6 +181,9 @@ class PyTest(SceneTest):
         self.assertIn("'a = 1'", pyexec.last_log_line())
         pyexec.on_load_post()
         self.assertNotIn("harmless", bpy.data.texts[pyexec.LOG_TEXT].as_string())
+        bpy.ops.wm.read_factory_settings(use_empty=True)  # a file without the block...
+        pyexec.on_load_post()
+        self.assertNotIn(pyexec.LOG_TEXT, bpy.data.texts)  # ...gets none
 
     def test_unwritable_log_means_no_run(self):
         c = self.waiting("bpy.ops.mesh.primitive_monkey_add()")

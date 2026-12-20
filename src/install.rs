@@ -172,13 +172,13 @@ fn os(args: &[&str]) -> Vec<OsString> {
 /// `user_default` repository; then the line that registers bmcp with Claude Code.
 pub fn install(flag: Option<&Path>) -> Result<(), String> {
     let blender = find_blender(flag)?;
-    println!("ok   Blender ({}): {}", blender.via, blender.path.display());
+    crate::say!("ok   Blender ({}): {}", blender.via, blender.path.display());
     let dist = bmcp_home().join("dist");
     let stage = fresh_dir()?;
     let done = stage_and_install(&blender.path, &stage.join("bmcp"), &dist);
     let _ = fs::remove_dir_all(&stage);
     done?;
-    println!("register it with Claude Code:\n  {}", claude_add_line()?);
+    crate::say!("register it with Claude Code:\n  {}", claude_add_line()?);
     Ok(())
 }
 
@@ -206,7 +206,7 @@ fn stage_and_install(blender: &Path, src: &Path, dist: &Path) -> Result<(), Stri
         if success.is_some_and(|s| !out.to_lowercase().contains(&s)) {
             return Err(format!("{label}: {}", last_error(&out)));
         }
-        println!("ok   {label}");
+        crate::say!("ok   {label}");
     }
     Ok(())
 }
@@ -303,7 +303,7 @@ pub fn doctor(flag: Option<&Path>) -> Result<(), String> {
     let mut failed = 0;
     let mut show = |c: Check| {
         failed += usize::from(c.is_err());
-        println!("{}", line(&c));
+        crate::say!("{}", line(&c));
     };
     let blender = find_blender(flag);
     show(blender_check(&blender));
@@ -360,11 +360,28 @@ fn parse_version(out: &str) -> Option<&str> {
 fn extension_check(blender: &Path) -> Check {
     let args = os(&["--factory-startup", "--command", "extension", "list"]);
     let out = run_blender(blender, &args).map_err(|e| format!("extension list: {e}"))?;
-    match out.lines().any(|l| l.trim_start().starts_with("bmcp [")) {
-        true => Ok("extension bmcp installed (blender extension list)".into()),
-        false => Err("extension bmcp not installed; fix: bmcp install".into()),
+    if !out.lines().any(|l| l.trim_start().starts_with("bmcp [")) {
+        return Err("extension bmcp not installed; fix: bmcp install".into());
+    }
+    // `extension list` does not say enabled: ask Blender with the user's own preferences.
+    let args = os(&[
+        "--background",
+        "--disable-autoexec",
+        "--python-expr",
+        ENABLED_EXPR,
+    ]);
+    let out = run_blender(blender, &args).map_err(|e| format!("extension state: {e}"))?;
+    match out.lines().any(|l| l.trim() == "bmcp-enabled=1") {
+        true => Ok("extension bmcp installed and enabled".into()),
+        false => Err(
+            "extension bmcp installed but disabled; fix: enable it in Preferences > Add-ons".into(),
+        ),
     }
 }
+
+/// Prints `bmcp-enabled=1` when an add-on named bmcp (any extension repository) is enabled.
+const ENABLED_EXPR: &str = "import bpy,sys;sys.stdout.write('bmcp-enabled=%d\\n' % \
+    any(k.rsplit('.', 1)[-1] == 'bmcp' for k in bpy.context.preferences.addons.keys()))";
 
 /// Session files of `dir`: each live one answers; a gone one is removed (`Client::connect_in`).
 /// Then a ping through the first live one.

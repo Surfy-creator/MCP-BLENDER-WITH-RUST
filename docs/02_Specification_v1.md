@@ -128,7 +128,8 @@ Function
 - F1 `scene`: summary of the default scene; `fields`, `filter` (name glob, type), `limit`, `since`.
 - F2 `ops`: create primitive / empty / camera / light, delete, duplicate, rename, transform,
   parent, collection link, set property by RNA path (type-checked), material create (Principled
-  base color, metallic, roughness) + assign, modifier add / set / apply, select, save / open
+  base color, metallic, roughness) + assign, image texture to base color / roughness / normal
+  (confined), modifier add / set / apply, select, save / open
   (confined), import / export glTF, FBX, OBJ, STL (confined), render still to file; mesh-level
   ops used by real asset scripts: mesh from vertex/face arrays, triangulate, convex hull,
   recalc normals, apply transforms, UV unwrap / pack / average scale; measurements (bounds,

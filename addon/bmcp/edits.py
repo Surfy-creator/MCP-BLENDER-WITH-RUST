@@ -390,7 +390,7 @@ def _check_slot(o, slot):
 
 
 def _shade(m, color, metal, rough):
-    bsdf = _principled(m.node_tree)
+    bsdf = principled(m.node_tree)
     if color is not None:
         bsdf.inputs["Base Color"].default_value = color
         bsdf.inputs["Alpha"].default_value = color[3]
@@ -403,7 +403,7 @@ def _shade(m, color, metal, rough):
         m.roughness = rough
 
 
-def _principled(tree):
+def principled(tree):
     bsdf = next((n for n in tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
     if bsdf is not None:
         return bsdf

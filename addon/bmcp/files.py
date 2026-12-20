@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""File ops (save, open, import, export, render) and the `look` tool.
+"""File ops (save, open, import, export, render, tex) and the `look` tool.
 
 Every path goes through paths.confine() against roots fixed on Blender's side. A file that bmcp
 loads (open, import) can point further out (glTF uri, .mtl maps, images and libraries of a .blend):
@@ -15,6 +15,7 @@ from contextlib import contextmanager
 import bpy
 
 from . import paths
+from .edits import principled
 from .ops import edit, gui_override, obj, tool, want
 
 BLEND = {".blend"}
@@ -35,6 +36,8 @@ EXPORTERS = {
     ".stl": lambda p: bpy.ops.wm.stl_export(filepath=p, export_selected_objects=True),
 }
 IMAGES = {".png": "PNG", ".jpg": "JPEG", ".jpeg": "JPEG"}
+TEXTURES = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".exr", ".webp"}
+TEX_INPUTS = {"color": "Base Color", "rough": "Roughness", "normal": "Normal"}
 _EXTERNAL = ("images", "sounds", "movieclips", "volumes", "cache_files", "fonts", "libraries")
 
 
@@ -259,6 +262,33 @@ def import_(args):
     new = sorted(o.name for o in set(bpy.data.objects) - before)
     names = ",".join(new[:8]) + (f",… +{len(new) - 8}" if len(new) > 8 else "")
     return _scrubbed(f"{len(new)} objects: {names}", scrub_external(blocks))
+
+
+@edit
+def tex(args):
+    """Image texture into a material (made by mat): base color, roughness or normal map.
+    mat: material name; path: .png/.jpg/.tif/.exr/.webp under the allowed folders
+    to: color|rough|normal (color)"""
+    m = bpy.data.materials.get(want(args, "mat", "str"))
+    if m is None or m.node_tree is None:
+        raise ValueError("no material with nodes by that name (create it with mat)")
+    to = want(args, "to", "str", "color")
+    if to not in TEX_INPUTS:
+        raise ValueError("to must be color, rough or normal")
+    p = confine(want(args, "path", "str"), must_exist=True, exts=TEXTURES)
+    img = bpy.data.images.load(p, check_existing=True)
+    if to != "color":
+        img.colorspace_settings.name = "Non-Color"  # data, not colour
+    tree, bsdf = m.node_tree, principled(m.node_tree)
+    node = tree.nodes.new("ShaderNodeTexImage")
+    node.image = img
+    out = node.outputs["Color"]
+    if to == "normal":
+        normal_map = tree.nodes.new("ShaderNodeNormalMap")
+        tree.links.new(out, normal_map.inputs["Color"])
+        out = normal_map.outputs["Normal"]
+    tree.links.new(out, bsdf.inputs[TEX_INPUTS[to]])
+    return f"{img.name} -> {m.name}.{to}"
 
 
 @edit

@@ -7,6 +7,7 @@ import os
 import tempfile
 
 import bpy
+from bmcp.server import BatchError
 from helpers import SceneTest, batch, call
 
 
@@ -265,3 +266,34 @@ class FilesTest(SceneTest):
         self.assertEqual(inline["mime"], "image/jpeg")
         with self.assertRaises(ValueError):
             call("look", max=5000)
+
+    def png(self, name):
+        os.makedirs(self.work, exist_ok=True)
+        img = bpy.data.images.new("src", 8, 8)
+        path = os.path.join(self.work, name)
+        img.save(filepath=path)
+        bpy.data.images.remove(img)
+        return path
+
+    def test_texture_goes_to_color_rough_and_normal(self):
+        self.png("wood.png")
+        out = batch(["mat", {"name": "Wood", "on": "Cube"}],
+                    ["tex", {"mat": "Wood", "path": "wood.png"}],
+                    ["tex", {"mat": "Wood", "path": "wood.png", "to": "rough"}],
+                    ["tex", {"mat": "Wood", "path": "wood.png", "to": "normal"}])
+        tree = bpy.data.materials["Wood"].node_tree
+        bsdf = next(n for n in tree.nodes if n.type == "BSDF_PRINCIPLED")
+        for socket in ("Base Color", "Roughness", "Normal"):
+            self.assertTrue(bsdf.inputs[socket].is_linked, socket)
+        self.assertEqual(bsdf.inputs["Normal"].links[0].from_node.type, "NORMAL_MAP")
+        self.assertIn("Wood.color", str(out))
+
+    def test_texture_outside_the_roots_or_bad_args_is_refused(self):
+        batch(["mat", {"name": "Wood"}])
+        outside = os.path.join(os.path.dirname(self.home), "outside.png")
+        for args in ({"mat": "Wood", "path": outside}, {"mat": "Nope", "path": "x.png"},
+                     {"mat": "Wood", "path": "x.png", "to": "bump"},
+                     {"mat": "Wood", "path": "notes.txt"}):
+            with self.assertRaises(BatchError, msg=args):
+                batch(["tex", args])
+        self.assertFalse(any(n.type == "TEX_IMAGE" for n in bpy.data.materials["Wood"].node_tree.nodes))
