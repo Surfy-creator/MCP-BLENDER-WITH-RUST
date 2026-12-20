@@ -168,8 +168,9 @@ fn os(args: &[&str]) -> Vec<OsString> {
 
 // -- install ----------------------------------------------------------------------------------
 
-/// `bmcp install`: validate, build and install the embedded extension, enabled, in Blender's
-/// `user_default` repository; then the line that registers bmcp with Claude Code.
+/// `bmcp install`: validate, build and install the embedded extension in Blender's
+/// `user_default` repository, enable it and save the preferences; then the line that registers
+/// bmcp with Claude Code.
 pub fn install(flag: Option<&Path>) -> Result<(), String> {
     let blender = find_blender(flag)?;
     crate::say!("ok   Blender ({}): {}", blender.via, blender.path.display());
@@ -217,7 +218,7 @@ fn steps(
     src: &Path,
     dist: &Path,
     zip: &Path,
-) -> [(&'static str, Vec<OsString>, Option<String>); 3] {
+) -> [(&'static str, Vec<OsString>, Option<String>); 4] {
     let args = |parts: &[&OsStr]| parts.iter().map(|p| p.to_os_string()).collect();
     let s = OsStr::new;
     let ext = [s("--factory-startup"), s("--command"), s("extension")];
@@ -257,8 +258,20 @@ fn steps(
             ),
             Some(installed),
         ),
+        (
+            // `install-file --enable` does not save the preferences: a fresh profile would
+            // start Blender with bmcp installed but off.
+            "enable",
+            args(&[s("--background"), s("--python-expr"), s(ENABLE_EXPR)]),
+            Some("bmcp-enabled=1".into()),
+        ),
     ]
 }
+
+/// Enables bmcp from the user's preferences and saves them; prints `bmcp-enabled=1` on success.
+const ENABLE_EXPR: &str = "import bpy,sys;m='bl_ext.user_default.bmcp';\
+    bpy.ops.preferences.addon_enable(module=m);bpy.ops.wm.save_userpref();\
+    sys.stdout.write('bmcp-enabled=%d\\n' % (m in bpy.context.preferences.addons))";
 
 /// `<id>-<version>.zip`, the name Blender's `extension build` gives the package.
 fn zip_name() -> Result<String, String> {

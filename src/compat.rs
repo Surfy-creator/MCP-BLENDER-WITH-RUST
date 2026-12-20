@@ -76,8 +76,8 @@ fn objects_summary(_: Value) -> Result<Value, String> {
 }
 
 fn object_info(args: Value) -> Result<Value, String> {
-    let name = args["name"]
-        .as_str()
+    let name = (args["name"].as_str())
+        .or(args["object_name"].as_str()) // the name older community versions used
         .filter(|n| !n.is_empty())
         .ok_or("name must be a non-empty string")?;
     Ok(json!({"filter": exact_name(name),
