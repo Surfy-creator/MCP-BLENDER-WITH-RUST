@@ -14,6 +14,7 @@ import re
 import shutil
 import struct
 import tempfile
+import time
 from contextlib import contextmanager, nullcontext
 
 import bpy
@@ -278,11 +279,13 @@ def _check_gltf_uris(p):
 # <= 0x20 is white space; `mtllib` takes the rest of the line trimmed of " \t\r\n".
 _CONTINUATION = re.compile(rb"\\[\x00-\x09\x0b-\x20]*\Z")
 _PATH_MAX = 1024  # Blender's FILE_MAX
-_NETWORK = re.compile(rb"[\\/]{2}|\?")  # \\host\share, //host, \\.\device, \??\UNC\host
+# \\host\share, //host, \\.\device; on Windows also \??\UNC\host ("?" is never in a file name
+# there). A drive letter mapped to a share is not detected.
+_NETWORK = re.compile(rb"[\\/]{2}|\?" if os.name == "nt" else rb"//")
 _NOISE = re.compile(rb"[\x00-\x20\"']")  # quotes and white space, dropped before that search
 _WHITE = bytes(range(33))  # every byte Blender's reader counts as white space
 _SEPARATORS = "\\/" if os.name == "nt" else "/"
-# The .mtl lines whose last word Blender's MTL reader loads as an image (obj_import_mtl.cc).
+# .mtl lines Blender loads an image from (map_*, refl, bump: obj_import_file_reader.cc), and more.
 _TEXTURE_KEYS = (b"map_", b"bump", b"refl", b"disp", b"decal", b"norm")
 
 
@@ -312,7 +315,7 @@ def _mtllib_name(line):
 def _material_file(folder, raw):
     """The checked real path of the material file `raw` names from `folder`, or None when there
     is no such file (the importer would skip it). Refuses one outside the allowed folders, one
-    hard-linked from elsewhere, and one whose texture lines name a network or device path."""
+    with more than one hard link, and one whose texture lines name a network or device path."""
     try:
         name = raw.decode("utf-8").strip()
     except UnicodeDecodeError:
@@ -353,7 +356,15 @@ def _copy_home(mtls, folder):
         drive = os.path.splitdrive(home)[0].lower()
         if all(os.path.splitdrive(m)[0].lower() == drive for m in mtls):
             return home
-    raise ValueError("refused: the OBJ's material files are on several drives")
+    raise ValueError("refused: material files on a drive other than the OBJ's and bmcp's temp")
+
+
+def _sweep_copies(home):
+    """Removes copies left by an import that was killed or whose copy was locked (an hour old)."""
+    for entry in os.scandir(home):
+        old = entry.stat(follow_symlinks=False).st_mtime < time.time() - 3600
+        if entry.name.startswith(".bmcp-obj-") and entry.is_dir(follow_symlinks=False) and old:
+            shutil.rmtree(entry.path, ignore_errors=True)
 
 
 @contextmanager
@@ -372,7 +383,9 @@ def _vetted_obj(p):
         real = _material_file(folder, raw)
         if real and real not in mtls:
             mtls.append(real)
-    tmp = tempfile.mkdtemp(prefix=".bmcp-obj-", dir=_copy_home(mtls, folder))
+    home = _copy_home(mtls, folder)
+    _sweep_copies(home)
+    tmp = tempfile.mkdtemp(prefix=".bmcp-obj-", dir=home)
     try:
         copy = os.path.join(tmp, os.path.basename(p))
         body = b"\n".join([_library_line(m, tmp) for m in mtls] + lines)

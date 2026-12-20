@@ -5,6 +5,7 @@ import base64
 import json
 import os
 import tempfile
+import time
 
 import bpy
 from bmcp import files
@@ -458,8 +459,21 @@ class FilesTest(SceneTest):
         batch(["import", {"path": "o.obj"}])
         self.assertAlmostEqual(self.red(), 0.11, places=2)
         loaded = [i for i in bpy.data.images if os.path.basename(i.filepath) == "t.png"]
-        self.assertEqual(len(loaded), 1)
+        self.assertEqual([tuple(i.size) for i in loaded], [(4, 4)])  # pixels, not a placeholder
         self.assertFalse(any("bmcp-obj-" in o.name for o in bpy.data.objects))
+        tmp = files.paths.temp_dir()
+        self.assertFalse([n for n in os.listdir(tmp) if n.startswith(".bmcp-obj-")])
+
+    def test_stale_obj_copies_are_swept(self):
+        tmp = files.paths.ensure_dir(files.paths.temp_dir())
+        stale, fresh = os.path.join(tmp, ".bmcp-obj-old"), os.path.join(tmp, ".bmcp-obj-new")
+        for d in (stale, fresh):
+            os.makedirs(d)
+        os.utime(stale, (time.time() - 7200,) * 2)
+        self.obj("none.mtl")
+        batch(["import", {"path": "o.obj"}])
+        self.assertFalse(os.path.exists(stale))
+        self.assertTrue(os.path.exists(fresh))  # may belong to an import still running
 
     def test_obj_root_relative_mtllib_is_read_from_the_obj_folder(self):
         os.makedirs(self.work, exist_ok=True)

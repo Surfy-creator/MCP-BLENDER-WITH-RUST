@@ -60,6 +60,7 @@ class ConfineTest(unittest.TestCase):
         self.bad("/\\host\\share\\a.glb")
         self.bad("\\/host/share/a.glb")
         self.bad("a.glb:stream")
+        self.bad("D:\\elsewhere\\a.glb" if not self.root.upper().startswith("D:") else "E:\\a")
 
     @unittest.skipUnless(os.name == "nt", "Windows path forms")
     def test_nt_namespace_forms_are_refused_before_any_lookup(self):
@@ -68,7 +69,6 @@ class ConfineTest(unittest.TestCase):
             for raw in ["\\??\\UNC\\192.0.2.1\\s\\a.glb", "\\??\\C:\\a.glb", "/??/UNC/h/s/a.glb",
                         "a*.glb", "\\\\.\\UNC\\h\\s\\a.glb"]:
                 self.bad(raw)
-        self.bad("D:\\elsewhere\\a.glb" if not self.root.upper().startswith("D:") else "E:\\a")
 
     def test_link_out_of_root_is_rejected(self):
         link = os.path.join(self.root, "link")

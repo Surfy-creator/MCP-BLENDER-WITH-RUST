@@ -1,4 +1,4 @@
-# bmcp 0.1.0 — delivery dossier
+# bmcp 0.1.1 — delivery dossier
 
 ## Overview
 
@@ -197,5 +197,10 @@ textures are not pre-checked (removed after import, see residual risks).
   for two adjacent separators, quotes and white space ignored); for an FBX that was not tested.
   Prefer glTF for files from untrusted sources.
 - A material file with two hard links is refused even when both are inside the allowed folders.
+- A texture on a drive letter mapped to a network share looks local: it is not refused.
+- On Windows a path with `?` or `*` is refused, so a glTF whose image URI holds `?` (`a.png?v=2`)
+  is refused as a whole.
+- An OBJ import that is killed leaves its `.bmcp-obj-*` copy behind (beside the OBJ when its
+  material files are on another drive); the next OBJ import removes copies over an hour old.
 - Tested on Windows 11 with Blender 5.3.1; Blender 5.0-5.2 untested; CI runs the non-Blender
   tests on Linux and Windows; macOS untested.
