@@ -559,5 +559,38 @@ fn py_on_through_mcp() {
     assert_eq!(text(0), r#"{"n":3}"#);
     assert_eq!(text(1).trim(), "4");
     assert_eq!(replies[2]["result"]["isError"], true);
-    assert_eq!(text(2), "ValueError: boom (line 2)");
+    assert_eq!(text(2), "line 2: ValueError: boom");
+}
+
+/// Killed while Blender runs a long py call: Blender still ends within its grace period.
+#[test]
+#[ignore = "needs BLENDER_EXE"]
+fn headless_blender_dies_with_bmcp_even_mid_call() {
+    let mut home = Home::new("midcall");
+    let (bmcp_pid, session) = home.spawn_bmcp("on");
+    let mut sleeper = Command::new(env!("CARGO_BIN_EXE_bmcp"))
+        .args(["py", r#"{"code":"import time\ntime.sleep(60)"}"#])
+        .env("BMCP_HOME", &home.dir)
+        .env_remove("BMCP_PID")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_secs(2)); // the call is running in Blender
+    home.kill(bmcp_pid);
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while home
+        .sessions()
+        .join(format!("{}.json", session.pid))
+        .exists()
+    {
+        assert!(
+            Instant::now() < deadline,
+            "Blender outlived bmcp during a call"
+        );
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert!(Client::connect(&session).is_err(), "Blender still serving");
+    let _ = sleeper.kill();
+    let _ = sleeper.wait();
 }

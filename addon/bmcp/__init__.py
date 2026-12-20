@@ -9,6 +9,7 @@ import os
 from .server import Server
 
 _server = None
+STOP_GRACE = 5.0  # seconds a headless Blender gets to finish its call once bmcp is gone
 
 
 def session_dir():
@@ -75,12 +76,16 @@ def serve_blocking():
     if os.environ.get("BMCP_WATCH_STDIN") == "1":  # set by `bmcp headless`, which holds the pipe
         import sys
         import threading
+        import time
 
         server = _server
 
         def watch():
             sys.stdin.buffer.read()  # returns at EOF: the bmcp that started us is gone
             server.request_stop()
+            time.sleep(STOP_GRACE)  # still here: a call is running (maybe forever); end anyway
+            server.close()
+            os._exit(0)
 
         threading.Thread(target=watch, daemon=True).start()
     try:

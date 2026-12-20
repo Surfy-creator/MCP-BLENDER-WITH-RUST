@@ -85,6 +85,7 @@ fn candidates(var: impl Fn(&str) -> Option<OsString>) -> Vec<(PathBuf, &'static 
     let mut out: Vec<_> = var("PATH")
         .map(|p| {
             env::split_paths(&p)
+                .filter(|d| d.is_absolute()) // an empty or relative entry means the current folder
                 .map(|d| (d.join(exe), "PATH"))
                 .collect()
         })
@@ -493,10 +494,12 @@ mod tests {
 
     #[test]
     fn path_comes_before_install_folders() {
-        let path = env::join_paths(["/a", "/b"]).unwrap();
+        let (a, b) = (env::temp_dir().join("a"), env::temp_dir().join("b"));
+        let empty = PathBuf::new(); // an empty entry would mean the current folder
+        let path = env::join_paths([&a, &empty, &b]).unwrap();
         let c = candidates(|k| (k == "PATH").then(|| path.clone()));
         assert_eq!((c[0].1, c[1].1), ("PATH", "PATH"));
-        assert!(c[0].0.starts_with("/a") && c[1].0.starts_with("/b"));
+        assert!(c[0].0.starts_with(&a) && c[1].0.starts_with(&b));
         assert!(c[2..].iter().all(|(_, via)| *via == "install folder"));
     }
 

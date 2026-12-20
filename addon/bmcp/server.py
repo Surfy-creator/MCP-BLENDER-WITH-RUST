@@ -8,6 +8,7 @@ import json
 import os
 import queue
 import secrets
+import select
 import socket
 import threading
 import time
@@ -20,6 +21,7 @@ CALL_TIMEOUT = 300.0  # the Rust client waits a little longer than this
 MAX_PENDING = 32  # connections in their handshake; when full, the oldest is dropped
 MAX_CLIENTS = 8  # authenticated connections
 MAX_ERROR = 200  # bytes
+WATCH_INTERVAL = 0.2  # seconds between checks that the waiting client is still there
 
 
 def one_line(text):
@@ -37,6 +39,25 @@ def short_error(e):
     if isinstance(e, BatchError):
         return one_line(msg)  # already names the op and the cause
     return one_line(f"{type(e).__name__}: {msg}")
+
+
+def _timed_out(call):
+    if call.cancel():
+        return "timeout: cancelled before Blender ran it (modal dialog open?)"
+    if call.state == "resumed":
+        return "timeout: approved in Blender after the wait ended; it ran, its result is lost"
+    if call.deferred:
+        return "timeout: no answer in Blender's dialog; nothing ran, and a late Run is ignored"
+    return "timeout: still running in Blender; its result is lost"
+
+
+def _peer_closed(conn):
+    """True once the client has closed its end (EOF waiting) or the socket is dead."""
+    try:
+        readable, _, _ = select.select([conn], [], [], 0)
+        return bool(readable) and conn.recv(1, socket.MSG_PEEK) == b""
+    except (OSError, ValueError):
+        return True
 
 
 def write_session(directory, port, key):
@@ -202,24 +223,25 @@ class Server:
         conn.settimeout(IDLE_TIMEOUT)
         try:
             while not self._stop.is_set():
-                wire.write_frame(conn, self._submit(wire.read_frame(conn)))
+                wire.write_frame(conn, self._submit(wire.read_frame(conn), conn))
         except (OSError, wire.ProtocolError):
             pass  # oversized frame, idle timeout or closed connection
 
-    def _submit(self, raw):
+    def _submit(self, raw, conn=None):
         try:
             rid, op, args = parse_request(raw)
         except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as e:
             return _reply(None, err=one_line(f"bad request: {type(e).__name__}: {e}"))
         call = Call(op, args)
         self._queue.put(call)
-        if call.done.wait(self._call_timeout):
-            return _reply(rid, **call.reply)
-        if call.cancel():
-            return _reply(rid, err="timeout: cancelled before Blender ran it (modal dialog open?)")
-        if call.deferred:
-            return _reply(rid, err="timeout: no answer in Blender's dialog; nothing ran, and a late Run is ignored")
-        return _reply(rid, err="timeout: still running in Blender; its result is lost")
+        deadline = time.monotonic() + self._call_timeout
+        while not call.done.wait(min(WATCH_INTERVAL, max(0.0, deadline - time.monotonic()))):
+            if conn is not None and _peer_closed(conn):
+                call.cancel()  # nobody waits for it any more: a later Run must not run it
+                raise OSError("client closed the connection")
+            if time.monotonic() >= deadline:
+                return _reply(rid, err=_timed_out(call))
+        return _reply(rid, **call.reply)
 
     # -- main thread ----------------------------------------------------------------------
     def _run(self, call):

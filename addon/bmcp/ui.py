@@ -8,7 +8,33 @@ import bpy
 
 from . import pyexec
 
-SHOWN_LINES, WIDTH = 14, 100
+SHOWN_ROWS = 18
+TEXT_WIDTH = 560  # px at 1x scale for the code rows of the 640 px dialog, margins left out
+
+
+def display(line):
+    """A code line as shown: tabs as spaces, invisible characters (zero-width, bidi overrides,
+    controls) spelled out so nothing can hide in them."""
+    return "".join(c if c.isprintable() else f"\\u{ord(c):04x}" for c in line.replace("\t", "    "))
+
+
+def wrap(line, limit, measure):
+    """Pieces of `line` that each measure at most `limit`: Blender clips a wider label in the
+    middle, which would hide code from the user."""
+    pieces, piece = [], ""
+    for c in line:
+        if piece and measure(piece + c) > limit:
+            pieces.append(piece)
+            piece = ""
+        piece += c
+    return [*pieces, piece]
+
+
+def _measure(context):
+    import blf
+
+    blf.size(0, context.preferences.ui_styles[0].widget.points)
+    return lambda s: blf.dimensions(0, s)[0]
 
 
 class Preferences(bpy.types.AddonPreferences):
@@ -17,7 +43,7 @@ class Preferences(bpy.types.AddonPreferences):
     py_mode: bpy.props.EnumProperty(
         name="Python (py)",
         items=[("OFF", "Off", "Refuse every py call (default)"),
-               ("ASK", "Ask", "Show each call's code and run it only when you click Run"),
+               ("ASK", "Ask", "Show each call's code and run it only when you tick and click Run"),
                ("ON", "On", "Run every py call with your rights, no questions")],
         default="OFF",
     )
@@ -26,7 +52,8 @@ class Preferences(bpy.types.AddonPreferences):
         self.layout.prop(self, "py_mode", expand=True)
         if self.py_mode == "ON":
             self.layout.label(text="Any client with the session key runs code as you.", icon="ERROR")
-        self.layout.label(text=f"Every call is logged in the text block {pyexec.LOG_TEXT}.")
+        self.layout.label(text=f"Every call is logged in {pyexec.log_path()} "
+                               f"(mirrored in the text block {pyexec.LOG_TEXT}).")
 
 
 class BMCP_OT_py_confirm(bpy.types.Operator):
@@ -36,23 +63,39 @@ class BMCP_OT_py_confirm(bpy.types.Operator):
     bl_label = "bmcp: run this Python?"
     bl_options = {"INTERNAL"}  # noqa: RUF012 - Blender reads a set
 
+    read: bpy.props.BoolProperty(name="I have read all of it", default=False)
+
     def invoke(self, context, event):
         return context.window_manager.invoke_props_dialog(self, width=640, confirm_text="Run")
 
     def draw(self, context):
         code = pyexec.pending_code() or ""
-        lines = code.splitlines()
+        lines = code.replace("\r\n", "\n").replace("\r", "\n").split("\n")  # as Python reads it
         col = self.layout.column(align=True)
         col.label(text=f"{len(lines)} lines, {len(code.encode())} bytes. It runs with your rights.",
                   icon="ERROR")
-        for ln in lines[:SHOWN_LINES]:
-            col.label(text=ln[:WIDTH] + (f" …(+{len(ln) - WIDTH} chars)" if len(ln) > WIDTH else "")
-                      if ln else " ")
-        if len(lines) > SHOWN_LINES:
-            col.label(text=f"… {len(lines) - SHOWN_LINES} more lines: Text Editor > "
-                           f"{pyexec.PENDING_TEXT}")
+        measure, rows, partial = _measure(context), [], False
+        for n, ln in enumerate(lines, 1):
+            if len(rows) >= SHOWN_ROWS:
+                partial = True
+                break
+            shown = display(ln)
+            pieces = wrap(shown[: SHOWN_ROWS * 200], TEXT_WIDTH * 0.85, measure)
+            partial |= len(pieces) > 1 or shown != ln
+            rows += [f"{n:>3} {p}" if i == 0 else f"     \u21aa {p}" for i, p in enumerate(pieces)]
+        partial |= len(rows) > SHOWN_ROWS
+        for row in rows[:SHOWN_ROWS]:
+            col.label(text=row)
+        if partial:
+            col.label(text=f"Not all shown as typed: full code in Text Editor > {pyexec.PENDING_TEXT}",
+                      icon="TEXT")
+        self.layout.prop(self, "read")
 
     def execute(self, context):
+        if not self.read:  # Enter alone, or Run without reading: a refusal, never a run
+            pyexec.answer(False, why="refused: Run without ticking 'I have read all of it'")
+            self.report({"WARNING"}, "bmcp py: not run (tick 'I have read all of it' first)")
+            return {"CANCELLED"}
         self.report({"INFO"}, f"bmcp py: {pyexec.answer(True)}")
         return {"FINISHED"}
 
@@ -78,8 +121,7 @@ class BMCP_PT_panel(bpy.types.Panel):
         row = col.row()
         row.alert = mode == "on"
         row.label(text=f"Python: {mode}", icon="SCRIPT" if mode != "off" else "LOCKED")
-        log = bpy.data.texts.get(pyexec.LOG_TEXT)
-        last = next((ln.body for ln in reversed(log.lines) if ln.body), "") if log else ""
+        last = pyexec.last_log_line()
         if last:
             col.label(text=last[11:71])  # time, mode, decision, size
 
@@ -90,8 +132,11 @@ CLASSES = (Preferences, BMCP_OT_py_confirm, BMCP_PT_panel)
 def register():
     for cls in CLASSES:
         bpy.utils.register_class(cls)
+    bpy.app.handlers.load_pre.append(pyexec.on_load)
 
 
 def unregister():
+    if pyexec.on_load in bpy.app.handlers.load_pre:
+        bpy.app.handlers.load_pre.remove(pyexec.on_load)
     for cls in reversed(CLASSES):
         bpy.utils.unregister_class(cls)

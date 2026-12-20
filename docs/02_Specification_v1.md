@@ -76,14 +76,20 @@ client, runs typed operations on the main thread, and holds the gated Python exe
 - **Framing**: 4-byte big-endian length prefix, frame cap 16 MiB (configurable), oversize → close.
   Receive timeouts on every read; bounded command queue.
 - **Python execution** (`py`): **off by default**. Modes in the add-on preferences: `off` / `ask`
-  (Blender shows a confirm dialog per call, GUI only) / `on`. Every call logged (time, size,
-  SHA-256, first line) in a Blender text block and stderr, before the code runs. The panel shows
-  the mode at all times. No request can reach the preferences: `prop` sets scene data only.
-  Headless has no one to ask: `bmcp headless --py on|off` (default off) is the only switch.
-  In `ask`, a call whose client stopped waiting (timeout) never runs, even if Run is clicked later;
-  the dialog shows the first lines (long lines marked as cut) and the full code in a text block.
-  Answers: `result` as JSON (≤ 16,000 chars) and/or stdout (≤ 4,000 chars); errors one line with
-  the code's line number. A headless Blender started by bmcp stops when that bmcp ends.
+  (Blender shows a confirm dialog per call, GUI only) / `on`. Every call, refused ones included,
+  is logged (time, mode, decision, size, SHA-256, first line) before the code runs: appended to
+  `<bmcp home>/py-log.txt` (the record, outside any .blend), mirrored in the `bmcp-py-log` text
+  block and on stderr. The panel shows the mode at all times. No request can reach the
+  preferences: `prop` sets scene data only. Headless has no one to ask: `bmcp headless --py
+  on|off` (default off) is the only switch.
+  In `ask`, the dialog shows the code wrapped to the dialog's measured width (never clipped),
+  invisible characters spelled out, the full code in a text block that cannot run as a module;
+  Run needs "I have read all of it" ticked (Enter alone refuses). A call whose client stopped
+  waiting (timeout, or connection closed) never runs, even if Run is clicked later; after a
+  refusal, new ask calls are refused for 10 s; a file load cancels the dialog.
+  Answers: `result` as JSON (≤ 16,000 chars) and/or stdout (≤ 4,000 chars); errors one line,
+  the code's line number first. A headless Blender started by bmcp stops when that bmcp ends,
+  within 5 s even in the middle of a call.
 - **Paths**: every file read/write (open, save, import, export, render, look) is canonicalised and
   must sit under an allowed root (the current .blend folder, the work folder `BMCP_WORK` or
   `<bmcp home>/work`, bmcp's own `<bmcp home>/tmp`); roots come from Blender's side only, never

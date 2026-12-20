@@ -2,10 +2,12 @@
 """py: off by default, the mode never reachable from a request, every call logged first."""
 
 import os
+import shutil
+import tempfile
 
 import bpy
-from bmcp import props, pyexec
-from bmcp.server import BatchError
+from bmcp import props, pyexec, ui
+from bmcp.server import BatchError, Call
 from helpers import SceneTest, batch, call
 
 
@@ -15,6 +17,26 @@ class PyTest(SceneTest):
         old = os.environ.pop("BMCP_PY", None)
         self.addCleanup(lambda: os.environ.__setitem__("BMCP_PY", old) if old
                         else os.environ.pop("BMCP_PY", None))
+        home, old_home = tempfile.mkdtemp(prefix="bmcp-py-"), os.environ.get("BMCP_HOME")
+        os.environ["BMCP_HOME"] = home  # the audit file of these tests, never the user's
+        self.addCleanup(shutil.rmtree, home, True)
+        self.addCleanup(lambda: os.environ.__setitem__("BMCP_HOME", old_home) if old_home
+                        else os.environ.pop("BMCP_HOME", None))
+        pyexec._pending.clear()
+        pyexec._refused_at[0] = 0.0
+
+    def file_log(self):
+        with open(pyexec.log_path(), encoding="utf-8") as f:
+            return f.read().splitlines()
+
+    def waiting(self, code="x = 1"):
+        """A deferred ask call as the server holds it, without a dialog (none headless)."""
+        call = Call("py", {"code": code})
+        call.start()
+        call.deferred = True
+        pyexec._text(pyexec.PENDING_TEXT).from_string(code)
+        pyexec._pending.update(call=call, code=code)
+        return call
 
     def log(self):
         text = bpy.data.texts.get(pyexec.LOG_TEXT)
@@ -58,7 +80,7 @@ class PyTest(SceneTest):
         self.assertEqual(self.py("result = C.scene"), repr(bpy.context.scene))
         with self.assertRaises(pyexec.PyError) as cm:
             self.py("a = 1\nraise ValueError('boom')")
-        self.assertEqual(str(cm.exception), "ValueError: boom (line 2)")
+        self.assertEqual(str(cm.exception), "line 2: ValueError: boom")
         with self.assertRaises(pyexec.PyError) as cm:
             self.py("def (")
         self.assertIn("SyntaxError", str(cm.exception))
@@ -84,3 +106,72 @@ class PyTest(SceneTest):
         for code in (None, "", "   ", 3):
             with self.assertRaises(ValueError):
                 call("py", code=code)
+
+    def test_long_error_keeps_its_line_number(self):
+        os.environ["BMCP_PY"] = "on"
+        with self.assertRaises(pyexec.PyError) as cm:
+            self.py("a = 1\nraise ValueError('x' * 300)")
+        self.assertTrue(str(cm.exception).startswith("line 2: ValueError: xxx"))
+
+    def test_bad_code_is_logged_too(self):
+        with self.assertRaises(ValueError):
+            call("py", code=3)
+        self.assertIn("refused (bad code)", self.file_log()[-1])
+
+    def test_file_is_the_record_and_the_text_block_only_mirrors_it(self):
+        forged = bpy.data.texts.new(pyexec.LOG_TEXT)  # as a crafted .blend could bring it
+        forged.from_string("2020-01-01 00:00:00 off refused 1B sha256:0 'nothing to see'\n")
+        forged.use_module = True
+        with self.assertRaises(PermissionError):
+            self.py("import os")
+        text = bpy.data.texts[pyexec.LOG_TEXT]
+        self.assertFalse(text.use_module)
+        self.assertNotIn("nothing to see", text.as_string())
+        bpy.data.texts.remove(text)  # an undo or a script wiping the mirror...
+        self.assertIn("'import os'", self.file_log()[-1])  # ...leaves the record
+
+    def test_refusal_cooldown_and_file_load(self):
+        c1 = self.waiting("a = 1")
+        self.assertIn(pyexec.PENDING_TEXT, bpy.data.texts)
+        self.assertEqual(pyexec.answer(False), "refused by the user")
+        self.assertEqual(c1.reply["err"], "not run: refused by the user")
+        self.assertNotIn(pyexec.PENDING_TEXT, bpy.data.texts)
+        c2 = Call("py", {})
+        c2.start()
+        pyexec._ask(c2, "b = 2")  # within the cooldown: refused without a dialog
+        self.assertIn("less than 10 s ago", c2.reply["err"])
+        pyexec._refused_at[0] = 0.0
+        c3 = self.waiting("c = 3")
+        pyexec.on_load()
+        self.assertEqual(c3.reply["err"], "not run: cancelled: a file was opened")
+        self.assertIn("cancelled: a file was opened", self.file_log()[-1])
+        self.assertEqual(pyexec._refused_at[0], 0.0)  # a load is not the user's refusal
+
+    def test_run_after_client_gave_up_never_runs(self):
+        c = self.waiting("bpy.ops.mesh.primitive_monkey_add()")
+        c.cancel()  # the server gave up (timeout or client gone)
+        self.assertIn("too late", pyexec.answer(True))
+        self.assertEqual(len(bpy.data.objects), 3)
+
+
+class DialogTextTest(SceneTest):
+    def test_wrap_never_exceeds_the_width(self):
+        measure = lambda s: 10 * len(s)
+        line = "x = 'WWWW'; __import__('os').getpid(); y = 'WWWW'"
+        pieces = ui.wrap(line, 100, measure)
+        self.assertEqual("".join(pieces), line)  # nothing dropped
+        self.assertTrue(all(measure(p) <= 100 for p in pieces))
+
+    def test_wrap_with_blenders_own_font(self):
+        import blf
+
+        blf.size(0, 11)
+        measure = lambda s: blf.dimensions(0, s)[0]
+        line = "x = '" + "W" * 80 + "'; __import__('os').getpid(); y = '" + "W" * 80 + "'"
+        pieces = ui.wrap(line, 476, measure)
+        self.assertGreater(len(pieces), 1)
+        self.assertEqual("".join(pieces), line)
+        self.assertTrue(all(measure(p) <= 476 for p in pieces))
+
+    def test_invisible_characters_are_spelled_out(self):
+        self.assertEqual(ui.display("a\u202eb\u200bc\td"), "a\\u202eb\\u200bc    d")

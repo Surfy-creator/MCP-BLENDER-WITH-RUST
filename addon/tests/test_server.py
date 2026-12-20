@@ -172,9 +172,9 @@ class ServerTest(unittest.TestCase):
 
 
 class TimeoutTest(unittest.TestCase):
-    def start(self, executor):
+    def start(self, executor, timeout=0.3):
         d = tempfile.mkdtemp(prefix="bmcp-test-")
-        s = srv.Server(executor, d, call_timeout=0.3)
+        s = srv.Server(executor, d, call_timeout=timeout)
         self.addCleanup(os.rmdir, d)
         self.addCleanup(s.close)
         c = socket.create_connection(("127.0.0.1", s.port), timeout=5)
@@ -221,6 +221,32 @@ class TimeoutTest(unittest.TestCase):
         self.assertIn("nothing ran", json.loads(wire.read_frame(c))["err"])
         self.assertFalse(held[0].resume())  # a late "Run" click must not run the code
         self.assertTrue(held[0].deferred)
+
+    def test_deferred_call_approved_after_the_wait_says_it_ran(self):
+        def begin(call):
+            def approve():
+                call.resume()
+                time.sleep(0.5)  # the code outlasts the client's wait
+                call.finish(ok=1)
+
+            threading.Timer(0.1, approve).start()
+
+        s, c = self.start(lambda op, args: srv.Deferred(begin))
+        self.drain_soon(s)
+        err = json.loads(wire.read_frame(c))["err"]
+        self.assertIn("it ran", err)
+        self.assertNotIn("nothing ran", err)
+
+    def test_deferred_call_of_a_gone_client_never_runs(self):
+        held = []
+        s, c = self.start(lambda op, args: srv.Deferred(held.append), timeout=30)
+        self.drain_soon(s)
+        time.sleep(0.2)
+        c.close()  # the MCP host cancelled, or bmcp was killed
+        end = time.monotonic() + 2
+        while held and held[0].state == "running" and time.monotonic() < end:
+            time.sleep(0.05)
+        self.assertFalse(held[0].resume())  # Run clicked later: nothing runs
 
     def test_deferred_call_that_cannot_start_answers_its_error(self):
         def begin(call):
