@@ -299,3 +299,26 @@ fn register_is_inert_in_background() {
     );
     assert!(session::list(&home.sessions()).is_empty());
 }
+
+#[test]
+#[ignore = "needs BLENDER_EXE"]
+fn addon_ops_inside_blender() {
+    let out = Command::new(blender_exe())
+        .args([
+            "--background",
+            "--factory-startup",
+            "--python-exit-code",
+            "1",
+        ])
+        .arg("--python")
+        .arg(addon_parent().join("tests_bpy").join("run.py"))
+        .env("BMCP_HOME", std::env::temp_dir().join("bmcp-it-bpy"))
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    eprintln!(
+        "{}",
+        err.lines().find(|l| l.starts_with("Ran ")).unwrap_or("")
+    );
+}

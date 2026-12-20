@@ -10,7 +10,7 @@ Errors are raised with an actionable message; the batch turns them into one line
 
 import bpy
 
-from .server import short_error
+from .server import BatchError, short_error
 
 TOOL_OPS = {}
 EDITS = {}
@@ -41,6 +41,8 @@ def ping(args, server):
 @tool
 def help(args, server):
     name = args.get("op")
+    if name is not None and not isinstance(name, str):
+        raise ValueError("op must be an op name; help with no args lists them")
     if not name:
         return "\n".join(f"{n}: {_doc(fn)[0]}" for n, fn in EDITS.items()) or "no ops"
     fn = EDITS.get(name) or TOOL_OPS.get(name)
@@ -71,16 +73,13 @@ def batch(args, server):
             out.append(f"{i} {name}: {fn(op_args) or 'ok'}")
     except Exception as e:  # re-raised as one line naming the failed op
         done = len(out)
-        raise BatchError(f"op {done}: {short_error(e)}; {done} done, rest not run") from e
+        cause = short_error(e).encode()[:120].decode(errors="ignore")
+        raise BatchError(f"op {done}: {cause}; {done} done, rest not run") from e
     finally:
         if out:
             bpy.context.view_layer.update()  # world matrices and bounds current for reads
             bpy.ops.ed.undo_push(message=f"bmcp: {len(out)} ops")
     return "\n".join(out)
-
-
-class BatchError(Exception):
-    pass
 
 
 def _unpack(item, i):
