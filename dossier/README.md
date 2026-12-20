@@ -81,7 +81,22 @@ execute_blender_code (save)  in 198 B   out 68 B    crate.blend
 
 ![The crate in the viewport, the bmcp panel: port, 0 clients after the run, Python: on, last log line](media/live-gui-crate.jpg)
 
-This run found two defects, both fixed in B5: `bmcp install` left the extension disabled on a
+### One undo step per batch, by hand (final build)
+
+A windowed Blender on a fresh profile installed with the final `bmcp install`; one CLI batch of
+four ops (monkey, torus, cone, a red material on all three), then **one real Ctrl+Z** pressed on
+the keyboard over the 3D view:
+
+```text
+bmcp ops  → 0 add: A | 1 add: B | 2 add: C | 3 mat: Red        scene: 6 objects, A/B/C with Red
+Ctrl+Z    →                                                     scene: 3 objects (Camera, Cube, Light)
+```
+
+| After the batch | After one Ctrl+Z |
+|---|---|
+| ![after the batch](media/undo-1-after-batch.jpg) | ![after one Ctrl+Z](media/undo-2-after-one-ctrl-z.jpg) |
+
+The crate run found two defects, both fixed in B5: `bmcp install` left the extension disabled on a
 fresh profile (`install-file --enable` does not save preferences; `doctor` now checks *enabled*),
 and `get_object_info` did not take the `object_name` argument older community versions used.
 
