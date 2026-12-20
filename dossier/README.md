@@ -165,15 +165,16 @@ Its four lows were fixed in 0.1.1:
 
 | Low (0.1.0) | 0.1.1 |
 |---|---|
-| An OBJ's `mtllib` could name a material file outside the allowed folders; its colours were read the OBJ is read the way Blender 5.3.1's C++ reader reads it (lines end on `\n` only, a backslash then bytes ≤ 0x20 continues the line, any byte ≤ 0x20 is white space, outer quotes dropped, cut at NUL, joined to the OBJ's folder, paths over 1,024 bytes refused); each named file that exists, and the one named like the OBJ, is confined before import. Nine forms the raw importer was seen reading from outside (plain, backslashes, quoted, control byte before the keyword, continuations with spaces or CRs, NUL, no final newline) are refused; absolute and missing names, which Blender never reads, still import. A second check found the first version of this fix incomplete (a control byte, quotes and continuations got through) |
-| `<bmcp home>/addon` was on Blender's import path: a module planted beside `bmcp/` ran at `bmcp headless` start, outside the py gate | the package is loaded from its own path, the folder never goes on `sys.path`, no bytecode is written; staging deletes every file that is not the add-on's, never through a link (a linked `addon` or `addon/bmcp` is refused, a link inside is removed, files are replaced by rename so a hard link is not written through: unit test with real junctions); folders 0700 on Unix; a Blender test plants `difflib.py`, `json.py` and others and fails on 0.1.0 |
+| An OBJ's `mtllib` could name a material file outside the allowed folders; its colours were read | Blender's OBJ reader never sees the OBJ's own `mtllib` lines: it imports a copy, in bmcp's temp folder, that names only the material files bmcp found and checked itself (inside the allowed folders, not hard-linked from elsewhere, no network or device path in their texture lines), written as plain relative paths that Blender and Python resolve alike. Two checks found the first two versions of this fix incomplete, because mirroring Blender's parser left gaps (a control byte, quotes and continuations, then `/` mixed with `\`, which Blender on Windows does not treat as a separator). Tests: ten forms the raw importer reads from outside are never read; a hard-linked .mtl and network textures are refused; inside material files and textures still import; absolute and missing names import without them |
+| `<bmcp home>/addon` was on Blender's import path: a module planted beside `bmcp/` ran at `bmcp headless` start, outside the py gate | the package is loaded from its own path; the folder never goes on `sys.path`; no bytecode is written. Staging deletes every file that is not the add-on's and never works through a link: a linked `addon` or `addon/bmcp` is refused, and a link inside is removed. Files are replaced by renaming a new file created under a random name, so a planted hard link is never written through; a folder named like a file is replaced; parallel stagings agree. Unit tests use real junctions and hard links. Folders are 0700 on Unix. A Blender test plants `difflib.py`, `sitecustomize.py` and `bmcp.py`; it fails on 0.1.0 |
 | The headless log test depended on the temp path spelling | it saves a copy and reads that |
 | No ruff configuration | `ruff.toml` tracked (the install keeps two "enabled" checks on purpose: the enable step checks the exact module it enabled, doctor accepts bmcp from any repository) |
 
 The license texts are in the repository: `LICENSE-MIT`, `LICENSE-APACHE` and `addon/bmcp/LICENSE`
 (GPL-3.0, from gnu.org), the last one shipped inside the extension.
 
-Still open: some RNA checks are written twice in `prop` and `mod set`.
+Still open: some RNA checks are written twice in `prop` and `mod set`; FBX files are not
+pre-checked (their outside textures are removed after import, see residual risks).
 
 ## Residual risks
 
@@ -181,5 +182,8 @@ Still open: some RNA checks are written twice in `prop` and `mod set`.
   queue, not by a human hand; the 300 s client timeout was tested with a short timeout.
 - `py` in *On* mode runs any code with the user's rights: by design, for trusted sessions only.
 - The headless stop after 5 s may cut a save or export that is still writing.
+- An FBX names its textures inside binary data that bmcp does not pre-read: Blender's FBX importer
+  opens an outside texture before bmcp removes it, and whether it opens a network path was not
+  tested. Prefer glTF or OBJ for files from untrusted sources.
 - Tested on Windows 11 with Blender 5.3.1; Blender 5.0-5.2 untested; CI runs the non-Blender
   tests on Linux and Windows; macOS untested.

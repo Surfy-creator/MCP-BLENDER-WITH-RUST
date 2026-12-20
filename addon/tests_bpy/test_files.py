@@ -369,7 +369,7 @@ class FilesTest(SceneTest):
 
     def red(self):
         mat = bpy.data.materials.get("M")
-        return mat and mat.node_tree.nodes["Principled BSDF"].inputs[0].default_value[0]
+        return mat and round(mat.node_tree.nodes["Principled BSDF"].inputs[0].default_value[0], 2)
 
     def test_obj_mtllib_inside_is_read(self):
         os.makedirs(self.work, exist_ok=True)
@@ -381,15 +381,17 @@ class FilesTest(SceneTest):
             self.assertAlmostEqual(self.red(), 0.11, places=2, msg=name)  # the importer reads it
             bpy.data.materials.remove(bpy.data.materials["M"])
 
-    def test_obj_mtllib_outside_is_refused(self):
+    def test_obj_mtllib_outside_is_never_read(self):
         with open(os.path.join(self.outside, "secret.mtl"), "w") as f:
             f.write("newmtl M\nKd 0.11 0.22 0.33\n")
         up = b"../../outside/secret.mtl"
-        # The forms Blender's reader turns into that path: plain, backslashes, quoted, a control
-        # byte before the keyword, a continuation with spaces, tabs or a CR before the newline.
-        for raw in (
+        win = b"..\\..\\outside\\secret.mtl"
+        # Forms Blender's reader resolves to that file: plain, backslashes, quoted, a control byte
+        # before the keyword, continuations with spaces or CRs, NUL, no final newline; then
+        # mixed separators, which Blender on Windows and Python resolve differently.
+        refused = (
             b"mtllib " + up + b"\n",
-            b"mtllib ..\\..\\outside\\secret.mtl\n",
+            b"mtllib " + win + b"\n",
             b'mtllib "' + up + b'"\n',
             b"\x01mtllib " + up + b"\n",
             b"\tmtllib\x01" + up + b"\n",
@@ -397,11 +399,50 @@ class FilesTest(SceneTest):
             b"mtllib \\ \n" + up + b"\n",
             b"mtllib " + up + b"\x00ignored\n",
             b"mtllib " + up,
-        ):
+        )
+        # Blender on Windows reads this one from outside; Python resolves it to home/outside.
+        mixed = (b"mtllib x/y\\..\\..\\..\\outside\\secret.mtl\n",)
+        for raw in refused + mixed:
             self.obj(None, raw)
-            with self.assertRaises(BatchError, msg=raw):
+            if raw in refused:
+                with self.assertRaises(BatchError, msg=raw):
+                    batch(["import", {"path": "o.obj"}])
+            else:
+                try:  # refused, or dropped: either way never handed to Blender's reader
+                    batch(["import", {"path": "o.obj"}])
+                except BatchError:
+                    pass
+            self.assertNotEqual(self.red(), 0.11, raw)
+            for m in list(bpy.data.materials):
+                bpy.data.materials.remove(m)
+
+    def test_obj_mtl_hard_linked_from_outside_is_refused(self):
+        secret = os.path.join(self.outside, "secret.mtl")
+        with open(secret, "w") as f:
+            f.write("newmtl M\nKd 0.11 0.22 0.33\n")
+        self.obj("m.mtl")
+        os.link(secret, os.path.join(self.work, "m.mtl"))
+        with self.assertRaises(BatchError):
+            batch(["import", {"path": "o.obj"}])
+        self.assertIsNone(self.red())
+
+    def test_obj_mtl_naming_a_network_texture_is_refused(self):
+        os.makedirs(self.work, exist_ok=True)
+        for tex in ("\\\\192.0.2.1\\share\\t.png", "//192.0.2.1/share/t.png", "-s 1 1 1 \\\\.\\NUL"):
+            with open(os.path.join(self.work, "m.mtl"), "w") as f:
+                f.write(f"newmtl M\nKd 0.11 0.22 0.33\nmap_Kd {tex}\n")
+            self.obj("m.mtl")
+            with self.assertRaises(BatchError, msg=tex):
                 batch(["import", {"path": "o.obj"}])
-            self.assertIsNone(self.red(), raw)
+
+    def test_obj_mtl_with_inside_texture_imports(self):
+        os.makedirs(self.work, exist_ok=True)
+        with open(os.path.join(self.work, "m.mtl"), "w") as f:
+            f.write("# made by hand // comment\nnewmtl M\nKd 0.11 0.22 0.33\nmap_Kd t.png\n")
+        self.obj("m.mtl")
+        batch(["import", {"path": "o.obj"}])
+        self.assertAlmostEqual(self.red(), 0.11, places=2)
+        self.assertNotIn("obj-", " ".join(o.name for o in bpy.data.objects))
 
     def test_obj_mtllib_that_blender_never_reads_still_imports(self):
         with open(os.path.join(self.outside, "secret.mtl"), "w") as f:

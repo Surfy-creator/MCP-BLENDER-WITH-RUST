@@ -203,9 +203,7 @@ fn private_dirs(path: &Path) -> std::io::Result<()> {
 /// A new, unguessable temp folder: never one that already exists (in a shared temp folder,
 /// someone else's files would be packaged as the add-on).
 fn fresh_dir() -> Result<PathBuf, String> {
-    let mut nonce = [0u8; 8];
-    getrandom::fill(&mut nonce).map_err(|e| e.to_string())?;
-    let dir = env::temp_dir().join(format!("bmcp-install-{}", u64::from_le_bytes(nonce)));
+    let dir = env::temp_dir().join(format!("bmcp-install-{}", nonce()?));
     fs::create_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     Ok(dir)
 }
@@ -224,11 +222,10 @@ pub fn stage_addon() -> Result<PathBuf, String> {
 /// writes land, wherever it points); files are replaced by rename, never written through.
 fn write_addon(src: &Path) -> Result<(), String> {
     let io = |what: &Path, e: std::io::Error| format!("{}: {e}", what.display());
-    for dir in [src.parent().unwrap_or(src), src] {
+    let dirs = [src.parent().unwrap_or(src), src];
+    for dir in dirs {
         refuse_link(dir)?;
-    }
-    private_dirs(src).map_err(|e| io(src, e))?;
-    for dir in [src.parent().unwrap_or(src), src] {
+        private_dirs(dir).map_err(|e| io(dir, e))?;
         refuse_link(dir)?;
     }
     // Only the embedded files: anything else (a planted module, stale bytecode, a link) goes.
@@ -237,6 +234,9 @@ fn write_addon(src: &Path) -> Result<(), String> {
         if !FILES.iter().any(|(f, _)| name == *f) {
             let path = entry.path();
             let kind = entry.file_type().map_err(|e| io(&path, e))?;
+            if is_young_temp(&name, &entry) {
+                continue; // another staging is about to rename it into place
+            }
             // remove_dir_all never follows links; a link itself is removed, not its target.
             let gone = if kind.is_symlink() {
                 fs::remove_file(&path).or_else(|_| fs::remove_dir(&path))
@@ -245,20 +245,61 @@ fn write_addon(src: &Path) -> Result<(), String> {
             } else {
                 fs::remove_file(&path)
             };
-            gone.map_err(|e| io(&path, e))?;
+            // Another staging running at the same time may have removed it first.
+            if let Err(e) = gone
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(io(&path, e));
+            }
         }
     }
     for (name, text) in FILES {
         let path = src.join(name);
-        let same = fs::symlink_metadata(&path).is_ok_and(|m| m.is_file())
-            && fs::read_to_string(&path).ok().as_deref() == Some(text);
-        if !same {
-            let tmp = src.join(format!(".{name}.new"));
-            fs::write(&tmp, text).map_err(|e| io(&tmp, e))?;
-            fs::rename(&tmp, &path).map_err(|e| io(&path, e))?;
+        if is_file_with(&path, text) {
+            continue;
+        }
+        if fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
+            fs::remove_dir_all(&path).map_err(|e| io(&path, e))?;
+        }
+        // A new file under an unguessable name, never one that exists (a planted hard link).
+        let tmp = src.join(format!(".{name}.{}.new", nonce()?));
+        let written = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .and_then(|mut f| std::io::Write::write_all(&mut f, text.as_bytes()));
+        written.map_err(|e| io(&tmp, e))?;
+        if let Err(e) = fs::rename(&tmp, &path) {
+            let _ = fs::remove_file(&tmp);
+            if !is_file_with(&path, text) {
+                return Err(io(&path, e)); // not another staging that got there first
+            }
         }
     }
     Ok(())
+}
+
+/// A `.<name>.<nonce>.new` file written less than a minute ago (never imported: not a module).
+fn is_young_temp(name: &OsStr, entry: &fs::DirEntry) -> bool {
+    let temp = name
+        .to_str()
+        .is_some_and(|n| n.starts_with('.') && n.ends_with(".new"));
+    let young = entry
+        .metadata()
+        .and_then(|m| m.modified())
+        .is_ok_and(|t| t.elapsed().is_ok_and(|age| age.as_secs() < 60));
+    temp && young && entry.file_type().is_ok_and(|t| t.is_file())
+}
+
+fn is_file_with(path: &Path, text: &str) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
+        && fs::read_to_string(path).ok().as_deref() == Some(text)
+}
+
+fn nonce() -> Result<u64, String> {
+    let mut bytes = [0u8; 8];
+    getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
+    Ok(u64::from_le_bytes(bytes))
 }
 
 /// An error when `dir` is a symbolic link or a junction.
@@ -609,6 +650,35 @@ mod tests {
         assert_eq!(
             fs::read_to_string(real.join(FILES[1].0)).unwrap(),
             FILES[1].1
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn staging_replaces_a_folder_named_like_a_file_and_runs_in_parallel() {
+        let dir = env::temp_dir().join(format!("bmcp-par-test-{}", std::process::id()));
+        let src = dir.join("bmcp");
+        fs::create_dir_all(src.join(FILES[1].0).join("sub")).unwrap();
+        write_addon(&src).unwrap();
+        assert_eq!(
+            fs::read_to_string(src.join(FILES[1].0)).unwrap(),
+            FILES[1].1
+        );
+        fs::write(src.join(FILES[2].0), "old").unwrap();
+        let runs: Vec<_> = (0..4)
+            .map(|_| {
+                let src = src.clone();
+                std::thread::spawn(move || write_addon(&src))
+            })
+            .collect();
+        for run in runs {
+            run.join().unwrap().unwrap();
+        }
+        let names = fs::read_dir(&src).unwrap().count();
+        assert_eq!(names, FILES.len(), "no temp file left");
+        assert_eq!(
+            fs::read_to_string(src.join(FILES[2].0)).unwrap(),
+            FILES[2].1
         );
         fs::remove_dir_all(dir).unwrap();
     }

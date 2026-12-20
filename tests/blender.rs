@@ -68,6 +68,9 @@ impl Home {
         let child = Command::new(env!("CARGO_BIN_EXE_bmcp"))
             .args(["headless", "--py", py])
             .env("BMCP_HOME", &self.dir)
+            // Blender's own temp folder goes with the test's, even when the test kills it.
+            .env("TEMP", &self.dir)
+            .env("TMP", &self.dir)
             .env("BLENDER_EXE", blender_exe())
             .env_remove("BMCP_ADDON_PARENT") // the add-on embedded in the binary, as users get it
             .stdout(Stdio::null())
