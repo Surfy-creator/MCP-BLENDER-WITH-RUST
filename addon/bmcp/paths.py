@@ -70,6 +70,8 @@ def _reject_special(p):
     if lead in ("\\\\", "//"):
         raise PathError("network and device paths are not allowed")
     if os.name == "nt":
+        if "?" in p or "*" in p:  # never in a file name; "\\??\\UNC\\host" names a share
+            raise PathError("'?' and '*' are not allowed in paths")
         if _DRIVE_RELATIVE.match(p):
             raise PathError("drive-relative paths (C:foo) are not allowed")
         if ":" in ntpath.splitdrive(p)[1]:

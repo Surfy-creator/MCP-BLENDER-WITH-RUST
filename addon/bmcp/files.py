@@ -278,7 +278,7 @@ def _check_gltf_uris(p):
 # <= 0x20 is white space; `mtllib` takes the rest of the line trimmed of " \t\r\n".
 _CONTINUATION = re.compile(rb"\\[\x00-\x09\x0b-\x20]*\Z")
 _PATH_MAX = 1024  # Blender's FILE_MAX
-_NETWORK = re.compile(rb"[\\/]{2}")  # \\host\share, //host, \\.\device, \\?\UNC
+_NETWORK = re.compile(rb"[\\/]{2}|\?")  # \\host\share, //host, \\.\device, \??\UNC\host
 _NOISE = re.compile(rb"[\x00-\x20\"']")  # quotes and white space, dropped before that search
 _WHITE = bytes(range(33))  # every byte Blender's reader counts as white space
 _SEPARATORS = "\\/" if os.name == "nt" else "/"

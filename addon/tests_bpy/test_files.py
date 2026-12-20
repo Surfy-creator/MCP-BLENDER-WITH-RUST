@@ -435,6 +435,7 @@ class FilesTest(SceneTest):
             "-s 1 1 1 \\\\.\\NUL",
             '\\"\\192.0.2.1\\share\\t.png',  # a quote between the separators
             "/ /192.0.2.1/share/t.png",
+            "\\??\\UNC\\192.0.2.1\\share\\t.png",  # NT namespace: no two separators in a row
         ):
             with open(os.path.join(self.work, "m.mtl"), "w") as f:
                 f.write(f"newmtl M\nKd 0.11 0.22 0.33\nmap_Kd {tex}\n")
