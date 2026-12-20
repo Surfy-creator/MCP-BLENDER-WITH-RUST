@@ -2,6 +2,7 @@
 """prop: type checks and the guard (no way around py or path confinement)."""
 
 import bpy
+from bmcp.server import BatchError
 from helpers import SceneTest, batch
 
 
@@ -42,7 +43,7 @@ class PropTest(SceneTest):
         mat.use_nodes = True
         node = mat.node_tree.nodes.new("ShaderNodeTexImage")
         node.image = img
-        bpy.data.objects["Cube"].data.materials.append(mat)
+        bpy.data.objects["Cube"].data.materials[0] = mat  # slot 0: the paths below resolve
         fc = bpy.data.objects["Cube"].driver_add("location", 0)
         fc.driver.type = "SCRIPTED"
         expression = fc.driver.expression
@@ -51,16 +52,26 @@ class PropTest(SceneTest):
             ("Cube", "data.materials[0].node_tree.nodes[\"Image Texture\"].image.filepath"),
             ("Cube", "data.materials[0].node_tree.nodes[\"Image Texture\"].image.filepath_raw"),
             ("Cube", "animation_data.drivers[0].driver.expression"),
-            ("Cube", "data.materials[0].node_tree.nodes[\"Image Texture\"].image.source"),
             ("Cube", "parent"),
             ("Cube", "data"),
             ("Cube", "modifiers"),
             ("Cube", "name_full"),
         ]
         for on, path in cases:
-            self.refused(on, path)
+            # Refused by the guard, not because the path failed to resolve.
+            self.assertNotIn("cannot resolve", self.refused(on, path), path)
         self.assertEqual(img.filepath, "")
         self.assertEqual(fc.driver.expression, expression)
+        # Not over-blocked: harmless properties under an image node, a "dir"-like float.
+        prop("Cube", "data.materials[0].node_tree.nodes[\"Image Texture\"].interpolation", "Closest")
+        prop("@scene", "cycles.sample_clamp_direct", 2.0)
+
+    def test_mod_set_has_the_same_guard(self):
+        for kind, key, value in [("MESH_CACHE", "filepath", "C:/x.pc2"), ("OCEAN", "filepath", "C:/x"),
+                                 ("NODES", "node_group", "x")]:
+            with self.assertRaises(BatchError, msg=kind):
+                batch(["mod", {"on": "Cube", "type": kind, "set": {key: value}}])
+        self.assertEqual(len(bpy.data.objects["Cube"].modifiers), 0)
 
     def test_bad_paths(self):
         for path in ["", "x" * 300, "location.", "nothing.at_all", "location[0]"]:

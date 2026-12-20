@@ -97,6 +97,24 @@ class FilesTest(SceneTest):
         self.assertFalse(any(os.path.basename(i.filepath) == "secret.png" for i in bpy.data.images))
         self.refused(["open", {"path": os.path.join(self.outside, "x.blend")}])
 
+    def test_open_drops_nodes_and_modifiers_with_outside_files(self):
+        cube = bpy.data.objects["Cube"]
+        cube.modifiers.new("cache", "MESH_CACHE").filepath = os.path.join(self.outside, "x.pc2")
+        cube.modifiers.new("keep", "BEVEL")
+        mat = cube.data.materials[0]
+        mat.use_nodes = True
+        light = bpy.data.objects["Light"].data
+        light.use_nodes = True
+        ies = light.node_tree.nodes.new("ShaderNodeTexIES")
+        ies.mode, ies.filepath = "EXTERNAL", os.path.join(self.outside, "l.ies")
+        batch(["save", {"path": "f.blend", "copy": True}])
+        out = batch(["open", {"path": "f.blend"}])
+        self.assertIn("2 outside files unlinked", out)
+        cube = bpy.data.objects["Cube"]
+        self.assertEqual([m.name for m in cube.modifiers], ["keep"])
+        nodes = bpy.data.objects["Light"].data.node_tree.nodes
+        self.assertFalse([n for n in nodes if n.bl_idname == "ShaderNodeTexIES"])
+
     def test_render_writes_inside_and_restores_settings(self):
         r = bpy.context.scene.render
         before = (r.filepath, r.resolution_x, r.resolution_y, r.image_settings.file_format)

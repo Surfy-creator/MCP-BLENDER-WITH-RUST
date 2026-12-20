@@ -56,6 +56,8 @@ class ConfineTest(unittest.TestCase):
     @unittest.skipUnless(os.name == "nt", "Windows path forms")
     def test_windows_forms(self):
         self.bad("C:a.glb")
+        self.bad("/\\host\\share\\a.glb")
+        self.bad("\\/host/share/a.glb")
         self.bad("a.glb:stream")
         self.bad("D:\\elsewhere\\a.glb" if not self.root.upper().startswith("D:") else "E:\\a")
 

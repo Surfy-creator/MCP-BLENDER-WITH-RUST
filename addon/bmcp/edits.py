@@ -15,6 +15,7 @@ from mathutils import Matrix
 
 from .fmt import num
 from .ops import edit, gui_override, obj, want
+from .props import check_settable
 
 MAX_VERTS = 200_000
 MAX_FACES = 400_000
@@ -28,16 +29,10 @@ RNA_KINDS = {"BOOLEAN": "bool", "INT": "int", "FLOAT": "num", "STRING": "str"}
 @edit
 def add(args):
     """Add a primitive, empty, camera or light.
-    type: str — cube|plane|grid|circle|cylinder|cone|uv_sphere|ico_sphere|monkey|torus|empty|camera|light
-    name: str — object name (type)
-    loc, rot, scale: vec3 — location, rotation in degrees, scale
-    size: num — largest dimension; empty: display size (2)
-    segments: int — around count (32); grid: cuts (10); ico_sphere: subdivisions 1-6 (2)
-    rings: int — uv_sphere rings (16); torus: tube segments (12)
-    kind: str — light POINT|SUN|SPOT|AREA (POINT)
-    energy: num — light power W
-    color: vec3 — light color
-    lens: num — camera focal length mm (50)"""
+    type: cube plane grid circle cylinder cone uv_sphere ico_sphere monkey torus empty camera light
+    name; loc, rot (deg), scale: vec3; size: largest dimension (2)
+    segments (32; grid cuts 10; ico subdivisions 2); rings (16; torus tube 12)
+    light: kind POINT|SUN|SPOT|AREA, energy W, color; camera: lens mm (50)"""
     kind = want(args, "type", "str")
     name = want(args, "name", "str", kind.title().replace("_", ""))
     xf = _xf_args(args)
@@ -249,9 +244,7 @@ def rename(args):
 @edit
 def xf(args):
     """Set or offset an object's transform.
-    name: str — object
-    loc, rot, scale: vec3 — location, Euler rotation in degrees, scale
-    delta: bool — add loc/rot and multiply scale instead of setting (false)"""
+    name; loc, rot (deg), scale: vec3 or number; delta: add loc/rot, multiply scale"""
     o = obj(want(args, "name", "str"))
     values = _xf_args(args)
     if all(v is None for v in values):
@@ -355,12 +348,8 @@ def sel(args):
 @edit
 def mat(args):
     """Create or update a Principled material and assign it.
-    name: str — material, reused if it exists
-    color: list — [r,g,b] or [r,g,b,a], 0-1
-    metal: num — metallic 0-1
-    rough: num — roughness 0-1
-    on: str|list — objects to assign it to ([])
-    slot: int — slot to fill; past the last appends (0)"""
+    name; color [r,g,b(,a)] 0-1; metal, rough 0-1
+    on: object or list to assign it to; slot (0; one past the last appends)"""
     name = want(args, "name", "str")
     color = _color(want(args, "color", "list", None))
     metal, rough = _unit(args, "metal"), _unit(args, "rough")
@@ -467,9 +456,11 @@ def _new_modifier(o, kind, name):
 
 
 def _set_props(target, values):
-    """Type-checks every value against `target`'s RNA, then sets them all."""
+    """Guards and type-checks every value against `target`'s RNA, then sets them all."""
     props = target.bl_rna.properties
     checked = [(k, _rna_value(props, k, v)) for k, v in values.items()]
+    for k, _ in checked:  # files, scripts, non-object pointers: same rules as prop
+        check_settable(target, props[k], object_pointers=True)
     for k, v in checked:
         setattr(target, k, v)
 

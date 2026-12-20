@@ -64,7 +64,10 @@ def confine(raw, roots, base, *, must_exist=False, exts=None):
 
 
 def _reject_special(p):
-    if p.startswith(("\\\\", "//")):
+    # Windows reads / and \ alike: "/\host\share" is a share too. Checked before realpath(),
+    # which would contact the host.
+    lead = p[:2].replace("/", "\\") if os.name == "nt" else p[:2]
+    if lead in ("\\\\", "//"):
         raise PathError("network and device paths are not allowed")
     if os.name == "nt":
         if _DRIVE_RELATIVE.match(p):

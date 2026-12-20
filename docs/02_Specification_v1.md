@@ -81,7 +81,11 @@ client, runs typed operations on the main thread, and holds the gated Python exe
 - **Indirect files**: a file bmcp loads can point elsewhere (glTF `uri`, `.mtl` maps, images,
   libraries and strips of a `.blend`). Right after `open`/`import`, the datablocks it created whose
   source sits outside the roots are removed — packed copies included, since an importer may pack
-  what it read — and the result says how many. Files the user opens in Blender are not touched.
+  what it read — and the result says how many; after `open`, nodes and modifiers holding an
+  outside file (IES, OSL script, mesh cache, ocean…) are removed too. Files the user opens in
+  Blender are not touched. Limit: Blender reads a `.blend`'s linked libraries while opening it,
+  before bmcp can act (their data is removed right after, but the files — network paths
+  included — were reached): open only `.blend` files you trust.
   `.blend` files open with scripts disabled. `render` refuses while a File Output node writes
   outside the roots; `look` renders with compositing and sequencer off. Both restore every render
   setting they change.

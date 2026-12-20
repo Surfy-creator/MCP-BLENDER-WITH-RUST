@@ -71,7 +71,34 @@ def scrub_external(before=None):
             if _outside(block, allowed, packed_ok=before is None):
                 coll.remove(block)
                 removed += 1
-    return removed if before else removed + _scrub_strips(allowed)
+    if before:
+        return removed
+    return removed + _scrub_strips(allowed) + _scrub_file_users(allowed)
+
+
+def _scrub_file_users(allowed):
+    """Nodes (IES, OSL script…) and modifiers (mesh cache, ocean…) holding an outside file."""
+    removed = 0
+    for o in bpy.data.objects:
+        for m in [m for m in o.modifiers if _holds_outside_file(m, allowed)]:
+            o.modifiers.remove(m)
+            removed += 1
+    owners = [*bpy.data.materials, *bpy.data.worlds, *bpy.data.lights, *bpy.data.node_groups]
+    for owner in owners:
+        tree = owner if isinstance(owner, bpy.types.NodeTree) else owner.node_tree
+        for node in [n for n in (tree.nodes if tree else ()) if _holds_outside_file(n, allowed)]:
+            tree.nodes.remove(node)
+            removed += 1
+    return removed
+
+
+def _holds_outside_file(item, allowed):
+    for p in item.bl_rna.properties:
+        if p.type == "STRING" and p.subtype in {"FILE_PATH", "DIR_PATH"}:
+            raw = getattr(item, p.identifier, "")
+            if raw and not _within(bpy.path.abspath(raw), allowed):
+                return True
+    return False
 
 
 def _outside(block, allowed, packed_ok):
@@ -189,12 +216,8 @@ def export(args):
 
 @edit
 def render(args):
-    """Render a still to a file (the scene's engine unless given).
-    path: str — .png or .jpg under the allowed folders
-    res: list — [width, height] (scene's)
-    engine: str — BLENDER_EEVEE, CYCLES or BLENDER_WORKBENCH (scene's)
-    samples: int — EEVEE/Cycles samples (scene's)
-    camera: str — camera object (scene's)"""
+    """Render a still to a file.
+    path: .png/.jpg in the allowed folders; res [w,h]; engine; samples; camera (scene's)"""
     p = confine(want(args, "path", "str"), exts=set(IMAGES))
     _check_file_outputs()
     scene = bpy.context.scene

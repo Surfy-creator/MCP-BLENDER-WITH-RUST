@@ -332,6 +332,10 @@ fn reference_scenario_bytes() {
     home.spawn();
     let steps = [
         ("help", json!({})),
+        ("help", json!({"op": "add"})),
+        ("help", json!({"op": "mat"})),
+        ("help", json!({"op": "xf"})),
+        ("help", json!({"op": "render"})),
         (
             "ops",
             json!({"ops": [

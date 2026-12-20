@@ -115,7 +115,13 @@ pub fn call(name: &str, args: Value) -> Result<Output, String> {
     };
     Client::connect_default()
         .and_then(|mut c| c.call(tool.op, args))
-        .map(Output::from)
+        .map(|v| match tool.name {
+            "look" => Output::from(v), // only look may return an image
+            _ => Output {
+                text: render(v),
+                image: None,
+            },
+        })
         .map_err(|e| clip(&e, 200))
 }
 
