@@ -148,6 +148,21 @@ class FilesTest(SceneTest):
         self.assertIn("File Output", self.refused(["render", {"path": "r.png", "res": [32, 32]}]))
         self.assertFalse(os.listdir(self.outside))
 
+    def test_templates_refused_in_requests_only(self):
+        tree = bpy.data.node_groups.new("comp", "CompositorNodeTree")
+        bpy.context.scene.compositing_node_group = tree
+        node = tree.nodes.new("CompositorNodeOutputFile")  # file name defaults to a template
+        node.directory = self.work
+        batch(["render", {"path": "ok.png", "res": [16, 16]}])
+        self.assertIn("'{'", self.refused(["render", {"path": "t{camera}.png", "res": [16, 16]}]))
+        os.makedirs(self.work, exist_ok=True)
+        img = bpy.data.images.new("tex", 4, 4)
+        img.save(filepath=os.path.join(self.work, "tex{1}.png"))
+        img.use_fake_user = True
+        batch(["save", {"path": "t.blend", "copy": True}])
+        self.assertNotIn("unlinked", batch(["open", {"path": "t.blend"}]))
+        self.assertIn("tex", bpy.data.images)
+
     def test_render_and_save_answers(self):
         self.assertIn("res must be", self.refused(["render", {"path": "r.png", "res": [10, 20, 30]}]))
         self.assertEqual(batch(["save", {"path": "s.blend", "copy": True}]), "0 save: s.blend")

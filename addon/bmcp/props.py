@@ -20,9 +20,17 @@ _DENIED_PROPS = {"shading_system"}
 _DENIED_HEAD = re.compile(r"driver|animation_data|library", re.IGNORECASE)
 _DENIED_SUBTYPES = {"FILE_PATH", "DIR_PATH", "FILE_NAME", "BYTE_STRING"}
 MAX_STRING = 1024
-# Modifier settings one call could freeze Blender with (applied by prop and mod alike).
-MOD_LIMITS = {"levels": 6, "render_levels": 6, "count": 1000, "iterations": 100,
-              "octree_depth": 10, "steps": 1024, "render_steps": 1024}
+# Settings one call could freeze or crash Blender with (prop and mod alike): (owner type, name).
+LIMITS = {
+    ("Modifier", "levels"): 6, ("Modifier", "render_levels"): 6, ("Modifier", "count"): 1000,
+    ("Modifier", "iterations"): 100, ("Modifier", "octree_depth"): 10, ("Modifier", "steps"): 1024,
+    ("Modifier", "render_steps"): 1024, ("OceanModifier", "resolution"): 16,
+    ("OceanModifier", "viewport_resolution"): 16, ("ParticleSettings", "count"): 100_000,
+    ("ParticleSettings", "rendered_child_count"): 100, ("ParticleSettings", "child_percent"): 100,
+    ("FluidDomainSettings", "resolution_max"): 256, ("CyclesRenderSettings", "samples"): 4096,
+    ("SceneEEVEE", "taa_render_samples"): 4096,
+}
+VOXELS = 256  # voxel sizes: at most this many voxels along the object's longest side
 
 
 @edit
@@ -82,10 +90,18 @@ def _resolve(root, head):
 
 
 def check_limit(owner, attr, value):
-    """ValueError when a modifier setting goes past MOD_LIMITS (shared with mod)."""
-    top = MOD_LIMITS.get(attr)
-    if top is not None and isinstance(owner, bpy.types.Modifier) and value > top:
-        raise ValueError(f"{attr} is at most {top}")
+    """ValueError when a heavy setting goes past LIMITS (shared with mod)."""
+    kinds, rna = set(), owner.bl_rna
+    while rna is not None:  # OceanModifier → Modifier → …
+        kinds.add(rna.identifier)
+        rna = rna.base
+    for (kind, name), top in LIMITS.items():
+        if name == attr and kind in kinds and value > top:
+            raise ValueError(f"{attr} is at most {top}")
+    if attr == "voxel_size" and isinstance(owner, bpy.types.Modifier):
+        low = (max(owner.id_data.dimensions) or 1.0) / VOXELS
+        if value < low:
+            raise ValueError(f"voxel_size is at least {fmt.num(low)} for this object")
 
 
 def check_settable(owner, rna, *, object_pointers=False):

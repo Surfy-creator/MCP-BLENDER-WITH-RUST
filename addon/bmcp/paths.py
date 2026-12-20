@@ -48,8 +48,6 @@ def confine(raw, roots, base, *, must_exist=False, exts=None):
         raise PathError("path must be a non-empty string")
     if len(raw) > MAX_PATH or "\0" in raw:
         raise PathError("path too long or contains NUL")
-    if "{" in raw or "}" in raw:  # Blender expands {camera}-style templates in output paths
-        raise PathError("'{' and '}' are not allowed in paths")
     _reject_special(raw)
     joined = raw if os.path.isabs(raw) else os.path.join(base, raw)
     real = os.path.realpath(joined)

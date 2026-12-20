@@ -47,6 +47,9 @@ def roots():
 
 
 def confine(raw, **kw):
+    """A path from a request. Paths stored in files go through _within() instead."""
+    if isinstance(raw, str) and ("{" in raw or "}" in raw):  # Blender's {camera} templates
+        raise paths.PathError("'{' and '}' are not allowed in request paths")
     return paths.confine(raw, roots(), paths.work_dir(), **kw)
 
 
@@ -201,8 +204,9 @@ def _check_file_outputs():
         for node in tree.nodes:
             if node.bl_idname != "CompositorNodeOutputFile":
                 continue
-            target = os.path.join(bpy.path.abspath(node.directory or "//"), node.file_name)
-            if not _within(target, allowed):
+            # The file name may hold Blender templates ({blend_name}) but no folder of its own.
+            folder, name = bpy.path.abspath(node.directory or "//"), node.file_name
+            if "/" in name or "\\" in name or not _within(folder, allowed):
                 raise PermissionError(f"File Output node {node.name[:40]!r} writes outside the "
                                       "allowed folders; move it or remove it")
 

@@ -94,6 +94,14 @@ class PropTest(SceneTest):
         with self.assertRaises(BatchError) as cm:
             batch(["mod", {"on": "Cube", "type": "REMESH", "set": {"octree_depth": 24}}])
         self.assertIn("at most 10", str(cm.exception))
+        batch(["mod", {"on": "Cube", "type": "REMESH", "name": "R"}])
+        self.assertIn("at least", self.refused("Cube", 'modifiers["R"].voxel_size', 0.0001))
+        prop("Cube", 'modifiers["R"].voxel_size', 0.05)
+        batch(["mod", {"on": "Cube", "type": "OCEAN", "name": "O"}])
+        self.assertIn("at most 16", self.refused("Cube", 'modifiers["O"].resolution', 1024))
+        self.assertIn("at most", self.refused("@scene", "eevee.taa_render_samples", 16_777_216))
+        if hasattr(bpy.context.scene, "cycles"):
+            self.assertIn("at most", self.refused("@scene", "cycles.samples", 16_777_216))
         self.assertIn("OSL", self.refused("@scene", "cycles.shading_system", True)
                       if hasattr(bpy.context.scene, "cycles") else "OSL")
 

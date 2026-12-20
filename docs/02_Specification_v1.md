@@ -21,7 +21,9 @@ Protects against: other OS users, web pages (DNS rebinding / cross-protocol), an
 the session key, prompt-injected requests reaching Python while `py` is off, path escapes, and
 network exfiltration through the tool. Does **not** protect against processes already running as
 the same user (they can read the key file) nor against code the user allows with `py` on: "on"
-means the code runs with the user's rights — there is no sandbox and no blocklist.
+means the code runs with the user's rights — there is no sandbox and no blocklist. Requests can
+make Blender slow or exhaust memory with heavy geometry (caps cover the known worst settings
+only); they cannot read, write or execute outside the rules below.
 
 ## Direction (brainstorm outcome)
 
@@ -88,7 +90,7 @@ client, runs typed operations on the main thread, and holds the gated Python exe
   write textures by image name: names are made plain file names during an export. Linked blocks
   are checked against their own library's folder; a strip inside a meta strip takes the whole meta
   with it. If the cleanup fails, the file is closed again (empty scene) and `open` reports an
-  error. Paths may not contain `{` `}` (Blender's output templates). Files the user opens in
+  error. Request paths may not contain `{` `}` (Blender's output templates). Files the user opens in
   Blender are not touched. Limit: Blender reads a `.blend`'s linked libraries while opening it,
   before bmcp can act (their data is removed right after, but the files — network paths
   included — were reached): open only `.blend` files you trust.
@@ -98,8 +100,10 @@ client, runs typed operations on the main thread, and holds the gated Python exe
 - **`prop`** (set an RNA property by path) cannot reach around `py` or the roots: pointer and
   collection properties, file/dir subtypes, string names like path/dir/file/expression/script/text,
   datablock names, the OSL switch, and anything under drivers, animation data, libraries or text
-  blocks (also when reached through a pointer) are refused. `mod set` applies the same guard and
-  caps the settings that could freeze Blender (subdivision levels, array count).
+  blocks (also when reached through a pointer) are refused. `mod set` applies the same guard; both
+  cap the settings known to freeze or crash Blender (subdivision levels, array count, remesh
+  voxel size and depth, ocean resolution, particle counts, render samples). This is not a
+  resource sandbox: many settings within their caps can still make a heavy scene.
 - **No egress**: neither the add-on nor the server contains HTTP/URL code (gate grep).
 - `bpy` touched on the main thread only.
 
