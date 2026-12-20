@@ -53,7 +53,7 @@ client, runs typed operations on the main thread, and holds the gated Python exe
 | Limits | Every list has `limit` (default 50) and a truncation line that says how to narrow. |
 | Delta reads | Scene revision counter; `scene {since:N}` returns only what changed. |
 | Images | `look` writes a file and returns its path by default; inline JPEG only on request, ≤ 512 px default. |
-| Errors | One line, actionable, ≤ 200 bytes. |
+| Errors | One line, actionable, ≤ 200 bytes — a failed batch included: `op N: cause; N done, rest not run` (the ops before it stay applied). |
 | Instructions | Server instructions ≤ 400 bytes. |
 | Compat profile | `--compat` adds the community/official names (`execute_blender_code`, `get_scene_info`, `get_objects_summary`, `get_viewport_screenshot`, `render_*_to_path`) for skills that call them; off by default. |
 
@@ -74,8 +74,20 @@ client, runs typed operations on the main thread, and holds the gated Python exe
   (Blender shows a confirm dialog per call, GUI only) / `on`. Every call logged (time, size,
   SHA-256, first line) in a Blender text block and stderr. The panel shows the mode at all times.
 - **Paths**: every file read/write (open, save, import, export, render, look) is canonicalised and
-  must sit under an allowed root (the current .blend folder, a configured work folder, the bmcp
-  temp folder); rejects `..` escapes, symlink/junction escapes, UNC and device paths.
+  must sit under an allowed root (the current .blend folder, the work folder `BMCP_WORK` or
+  `<bmcp home>/work`, bmcp's own `<bmcp home>/tmp`); roots come from Blender's side only, never
+  from a request. Rejects `..` escapes, symlink/junction escapes, UNC and device paths,
+  drive-relative paths and NTFS streams; the resolved path is the one handed to Blender.
+- **Indirect files**: a file bmcp loads can point elsewhere (glTF `uri`, `.mtl` maps, images,
+  libraries and strips of a `.blend`). Right after `open`/`import`, the datablocks it created whose
+  source sits outside the roots are removed — packed copies included, since an importer may pack
+  what it read — and the result says how many. Files the user opens in Blender are not touched.
+  `.blend` files open with scripts disabled. `render` refuses while a File Output node writes
+  outside the roots; `look` renders with compositing and sequencer off. Both restore every render
+  setting they change.
+- **`prop`** (set an RNA property by path) cannot reach around `py` or the roots: pointer and
+  collection properties, file/dir subtypes, names like path/dir/file/expression/script/text, and
+  anything under drivers, animation data, libraries or text blocks are refused.
 - **No egress**: neither the add-on nor the server contains HTTP/URL code (gate grep).
 - `bpy` touched on the main thread only.
 
