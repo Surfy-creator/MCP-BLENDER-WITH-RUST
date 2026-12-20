@@ -361,3 +361,26 @@ class FilesTest(SceneTest):
         self.gltf("emb.gltf", "data:application/octet-stream;base64," + "A" * 48)
         self.assertIn("1 objects: Leak", str(batch(["import", {"path": "emb.gltf"}])))
 
+    def obj(self, mtllib):
+        os.makedirs(self.work, exist_ok=True)
+        with open(os.path.join(self.work, "o.obj"), "w") as f:
+            f.write(f"mtllib {mtllib}\nv 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl M\nf 1 2 3\n")
+
+    def test_obj_mtllib_inside_is_read(self):
+        self.obj("m.mtl")
+        with open(os.path.join(self.work, "m.mtl"), "w") as f:
+            f.write("newmtl M\nKd 0.11 0.22 0.33\n")
+        batch(["import", {"path": "o.obj"}])
+        color = bpy.data.materials["M"].node_tree.nodes["Principled BSDF"].inputs[0].default_value
+        self.assertAlmostEqual(color[0], 0.11, places=2)  # control: the importer reads the mtl
+
+    def test_obj_mtllib_outside_is_refused(self):
+        with open(os.path.join(self.outside, "secret.mtl"), "w") as f:
+            f.write("newmtl M\nKd 0.11 0.22 0.33\n")
+        for name in ("../../outside/secret.mtl", "..\\..\\outside\\secret.mtl",
+                     os.path.join(self.outside, "secret.mtl"), "ok.mtl ../../outside/secret.mtl"):
+            self.obj(name)
+            with self.assertRaises(BatchError, msg=name):
+                batch(["import", {"path": "o.obj"}])
+            self.assertNotIn("M", bpy.data.materials, name)
+

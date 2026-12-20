@@ -267,6 +267,24 @@ def _check_gltf_uris(p):
         confine(os.path.join(os.path.dirname(p), _uri_to_path(uri)))
 
 
+def _check_obj_mtllibs(p):
+    """The OBJ importer reads each `mtllib` material file, values included, before anything can
+    be scrubbed: the whole name, and each space-separated part of it, must sit under the allowed
+    folders (backslash line continuations joined)."""
+    with open(p, encoding="utf-8", errors="replace") as f:
+        line = ""
+        for raw in f:
+            line += raw.rstrip("\r\n")
+            if line.endswith("\\"):
+                line = line[:-1] + " "
+                continue
+            words = line.split(None, 1)
+            if len(words) == 2 and words[0] == "mtllib":
+                for name in {words[1].strip(), *words[1].split()}:
+                    confine(os.path.join(os.path.dirname(p), name.replace("\\", "/")))
+            line = ""
+
+
 def _uri_to_path(uri):
     """Blender's io_scene_gltf2 uri_to_path: backslashes as slashes, percent-decoded, normpath."""
     raw = uri.replace("\\", "/").encode()
@@ -300,6 +318,8 @@ def import_(args):
     p = confine(want(args, "path", "str"), must_exist=True, exts=set(IMPORTERS))
     if p.lower().endswith((".gltf", ".glb")):
         _check_gltf_uris(p)
+    elif p.lower().endswith(".obj"):
+        _check_obj_mtllibs(p)
     before, blocks = set(bpy.data.objects), external_blocks()
     with bpy.context.temp_override(**gui_override()):
         _blender_op(IMPORTERS[os.path.splitext(p)[1].lower()], p)

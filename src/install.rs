@@ -17,7 +17,8 @@ macro_rules! embed {
 }
 
 /// Every file of `addon/bmcp/` (a test fails when one is missing here).
-const FILES: [(&str, &str); 13] = embed!(
+const FILES: [(&str, &str); 14] = embed!(
+    "LICENSE",
     "__init__.py",
     "blender_manifest.toml",
     "edits.py",
@@ -183,6 +184,20 @@ pub fn install(flag: Option<&Path>) -> Result<(), String> {
     Ok(())
 }
 
+/// `create_dir_all`, private to the user on Unix (the extension's own folders are 0700 too).
+fn private_dirs(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(path)
+    }
+    #[cfg(not(unix))]
+    fs::create_dir_all(path)
+}
+
 /// A new, unguessable temp folder: never one that already exists (in a shared temp folder,
 /// someone else's files would be packaged as the add-on).
 fn fresh_dir() -> Result<PathBuf, String> {
@@ -204,7 +219,19 @@ pub fn stage_addon() -> Result<PathBuf, String> {
 
 fn write_addon(src: &Path) -> Result<(), String> {
     let io = |what: &Path, e: std::io::Error| format!("{}: {e}", what.display());
-    fs::create_dir_all(src).map_err(|e| io(src, e))?;
+    private_dirs(src).map_err(|e| io(src, e))?;
+    // Only the embedded files: anything else (a planted module, stale bytecode) goes.
+    for entry in fs::read_dir(src).map_err(|e| io(src, e))?.flatten() {
+        let name = entry.file_name();
+        if !FILES.iter().any(|(f, _)| name == *f) {
+            let path = entry.path();
+            let gone = match entry.file_type().map(|t| t.is_dir()) {
+                Ok(true) => fs::remove_dir_all(&path),
+                _ => fs::remove_file(&path),
+            };
+            gone.map_err(|e| io(&path, e))?;
+        }
+    }
     for (name, text) in FILES {
         let path = src.join(name);
         if fs::read_to_string(&path).ok().as_deref() != Some(text) {
@@ -292,9 +319,20 @@ fn steps(
 }
 
 /// Enables bmcp from the user's preferences and saves them; prints `bmcp-enabled=1` on success.
-const ENABLE_EXPR: &str = "import bpy,sys;m='bl_ext.user_default.bmcp';\
-    bpy.ops.preferences.addon_enable(module=m);bpy.ops.wm.save_userpref();\
-    sys.stdout.write('bmcp-enabled=%d\\n' % (m in bpy.context.preferences.addons))";
+const ENABLE_EXPR: &str = concat!(
+    "import bpy;bpy.ops.preferences.addon_enable(module='bl_ext.user_default.bmcp');",
+    "bpy.ops.wm.save_userpref();",
+    report_enabled!()
+);
+
+/// Python that prints `bmcp-enabled=1` when an add-on named bmcp (any repository) is enabled.
+macro_rules! report_enabled {
+    () => {
+        "import bpy,sys;sys.stdout.write('bmcp-enabled=%d\\n' % \
+        any(k.rsplit('.', 1)[-1] == 'bmcp' for k in bpy.context.preferences.addons.keys()))"
+    };
+}
+use report_enabled;
 
 /// `<id>-<version>.zip`, the name Blender's `extension build` gives the package.
 fn zip_name() -> Result<String, String> {
@@ -415,9 +453,7 @@ fn extension_check(blender: &Path) -> Check {
     }
 }
 
-/// Prints `bmcp-enabled=1` when an add-on named bmcp (any extension repository) is enabled.
-const ENABLED_EXPR: &str = "import bpy,sys;sys.stdout.write('bmcp-enabled=%d\\n' % \
-    any(k.rsplit('.', 1)[-1] == 'bmcp' for k in bpy.context.preferences.addons.keys()))";
+const ENABLED_EXPR: &str = report_enabled!();
 
 /// Session files of `dir`: each live one answers; a gone one is removed (`Client::connect_in`).
 /// Then a ping through the first live one.
@@ -500,6 +536,30 @@ fn registered(user: &Value, project: &Value, cwd: &str) -> Option<&'static str> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn staging_removes_what_is_not_the_add_on() {
+        let dir = env::temp_dir().join(format!("bmcp-stage-test-{}", std::process::id()));
+        let src = dir.join("bmcp");
+        fs::create_dir_all(src.join("__pycache__")).unwrap();
+        fs::write(src.join("evil.py"), "x").unwrap();
+        fs::write(src.join("__pycache__").join("ops.cpython-313.pyc"), "x").unwrap();
+        fs::write(src.join(FILES[0].0), "changed").unwrap();
+        write_addon(&src).unwrap();
+        let mut names: Vec<_> = fs::read_dir(&src)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        let mut want: Vec<_> = FILES.iter().map(|(f, _)| f.to_string()).collect();
+        want.sort();
+        assert_eq!(names, want);
+        assert_eq!(
+            fs::read_to_string(src.join(FILES[0].0)).unwrap(),
+            FILES[0].1
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn every_addon_file_is_embedded() {

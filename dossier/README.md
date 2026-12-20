@@ -161,13 +161,19 @@ the GUI; nothing is left in the temp folder. No critical, high or medium finding
 | 9 | install, doctor, live GUI | 9 |
 | 10 | README, guide, dossier | 8 |
 
-Open lows, for the next release:
-- an OBJ's `mtllib` may name a material file outside the allowed folders; its colour values are
-  read (glTF is checked before import, OBJ only scrubbed after);
-- `<bmcp home>/addon` is on Blender's import path for `bmcp headless`: a file another process of
-  the same user plants there runs without the py gate (keep `BMCP_HOME` private, as the guide says);
-- the headless log test depends on the temp path spelling;
-- duplicated RNA checks and install expressions; no tracked ruff configuration.
+Its four lows were fixed in 0.1.1:
+
+| Low (0.1.0) | 0.1.1 |
+|---|---|
+| An OBJ's `mtllib` could name a material file outside the allowed folders; its colours were read | every `mtllib` name (whole, and each space-separated part, continuation lines joined) is confined before import; a test imports an inside .mtl (control) and refuses four outside forms |
+| `<bmcp home>/addon` was on Blender's import path: a module planted beside `bmcp/` ran at `bmcp headless` start, outside the py gate | the package is loaded from its own path, the folder never goes on `sys.path`, no bytecode is written; staging deletes every file that is not the add-on's; folders 0700 on Unix; a Blender test plants `difflib.py`, `json.py` and others and fails on 0.1.0 |
+| The headless log test depended on the temp path spelling | it saves a copy and reads that |
+| Duplicated install expressions; no ruff configuration | one Python snippet for "enabled"; `ruff.toml` tracked |
+
+The license texts are in the repository: `LICENSE-MIT`, `LICENSE-APACHE` and `addon/bmcp/LICENSE`
+(GPL-3.0, from gnu.org), the last one shipped inside the extension.
+
+Still open: some RNA checks are written twice in `prop` and `mod set`.
 
 ## Residual risks
 

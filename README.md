@@ -96,6 +96,8 @@ CI runs it on Linux and Windows, without the steps that need Blender. Layout and
 
 ## Licenses
 
-The Rust code is MIT OR Apache-2.0. The Blender extension (`addon/`, also embedded in the
-binary for `bmcp install`) is GPL-3.0-or-later, as Blender requires of extensions. bmcp is a
+The Rust code is MIT OR Apache-2.0 ([LICENSE-MIT](LICENSE-MIT),
+[LICENSE-APACHE](LICENSE-APACHE)). The Blender extension (`addon/`, also embedded in the binary
+for `bmcp install`) is GPL-3.0-or-later ([addon/bmcp/LICENSE](addon/bmcp/LICENSE)), as Blender
+requires of extensions; the text ships inside the extension and inside the binary. bmcp is a
 clean-room implementation: no code comes from the community blender-mcp (GPL-3.0).

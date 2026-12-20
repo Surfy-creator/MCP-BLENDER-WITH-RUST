@@ -1,0 +1,8 @@
+# Lint rules for the Blender extension and its tests (the gate runs `ruff check addon`).
+[lint]
+select = ["E4", "E7", "E9", "F", "B", "BLE", "S102", "S307"]
+ignore = ["B905"]  # zip() without strict=: not enforced
+
+[lint.per-file-ignores]
+"addon/bmcp/ops.py" = ["E402"]  # the op modules are imported last, once the registry exists
+"addon/tests*/**" = ["E731"]    # one-line measure functions in tests
