@@ -105,7 +105,7 @@ def _scrub_file_users(allowed):
 _PATH_SUBTYPES = {"FILE_PATH", "DIR_PATH"}
 
 
-def _reaches_outside(struct, allowed, depth=3, seen=None):
+def _reaches_outside(struct, allowed, depth=4, seen=None):
     """A file or folder setting outside the roots in `struct` or the structs it holds."""
     seen = set() if seen is None else seen
     if struct is None or depth < 0 or struct.as_pointer() in seen:
@@ -120,7 +120,7 @@ def _reaches_outside(struct, allowed, depth=3, seen=None):
                 return True
         elif p.type in {"POINTER", "COLLECTION"} and not _is_id(p.fixed_type):
             value = getattr(struct, p.identifier, None)
-            items = [value] if p.type == "POINTER" else list(value or ())[:64]
+            items = [value] if p.type == "POINTER" else list(value or ())[:256]
             if any(_reaches_outside(v, allowed, depth - 1, seen) for v in items):
                 return True
     return False
@@ -150,14 +150,13 @@ def _node_reaches_outside(node, allowed):
 
 
 def _outside(block, allowed, packed_ok):
-    if getattr(block, "library", None):
-        return False  # linked data goes with its library, checked as a block of its own
     if packed_ok and getattr(block, "packed_file", None) is not None:
         return False  # packed in the opened .blend, which sits inside the roots
     raw = getattr(block, "filepath", "")
     if not raw or raw == "<builtin>":
         return False
-    return not _within(bpy.path.abspath(raw), allowed)
+    # A linked block's "//" is its library's folder: a library inside the roots may point out.
+    return not _within(bpy.path.abspath(raw, library=getattr(block, "library", None)), allowed)
 
 
 def _within(path, allowed):
@@ -174,12 +173,16 @@ def _scrub_strips(allowed):
         ed = scene.sequence_editor
         if ed is None:
             continue
-        for strip in list(ed.strips_all):
-            files = _strip_files(strip)
-            if files and not all(_within(f, allowed) for f in files):
-                ed.strips.remove(strip)
-                removed += 1
+        while bad := next((x for x in ed.strips_all if _strip_outside(x, allowed)), None):
+            while bad.parent_meta():  # a strip inside a meta strip goes with the whole meta
+                bad = bad.parent_meta()
+            ed.strips.remove(bad)
+            removed += 1
     return removed
+
+
+def _strip_outside(strip, allowed):
+    return not all(_within(f, allowed) for f in _strip_files(strip))
 
 
 def _strip_files(strip):
@@ -228,7 +231,13 @@ def open_(args):
     p = confine(want(args, "path", "str"), must_exist=True, exts=BLEND)
     with bpy.context.temp_override(**gui_override()):
         bpy.ops.wm.open_mainfile(filepath=p, load_ui=False, use_scripts=False)
-    return _scrubbed(f"{_short(p)}: {len(bpy.context.scene.objects)} objects", scrub_external())
+    try:
+        n = scrub_external()
+    except Exception as e:  # noqa: BLE001 - fail closed: an uncleaned file must not stay open
+        with bpy.context.temp_override(**gui_override()):
+            bpy.ops.wm.read_homefile(use_empty=True)
+        raise RuntimeError(f"{_short(p)} closed again, cleanup failed: {e}") from None
+    return _scrubbed(f"{_short(p)}: {len(bpy.context.scene.objects)} objects", n)
 
 
 @edit

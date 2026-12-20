@@ -15,13 +15,12 @@ from mathutils import Matrix
 
 from .fmt import num
 from .ops import edit, gui_override, obj, want
-from .props import check_settable
+from .props import check_limit, check_settable
 
 MAX_VERTS = 200_000
 MAX_FACES = 400_000
 MAX_SEGMENTS = 256
 LIGHTS = ("POINT", "SUN", "SPOT", "AREA")
-MOD_LIMITS = {"levels": 6, "render_levels": 6, "count": 1000, "iterations": 100}
 MOD_TYPES = frozenset(bpy.types.Modifier.bl_rna.properties["type"].enum_items.keys())
 RNA_KINDS = {"BOOLEAN": "bool", "INT": "int", "FLOAT": "num", "STRING": "str"}
 
@@ -426,9 +425,6 @@ def mod(args):
     o = obj(want(args, "on", "str"))
     name, kind = want(args, "name", "str", None), want(args, "type", "str", None)
     values = want(args, "set", "dict", {})
-    for k, top in MOD_LIMITS.items():  # one call must not freeze Blender
-        if isinstance(values.get(k), int) and values[k] > top:
-            raise ValueError(f"{k} is at most {top}")
     apply = want(args, "apply", "bool", False)
     if apply:
         _check_own_mesh(o)
@@ -471,8 +467,9 @@ def _set_props(target, values):
     """Guards and type-checks every value against `target`'s RNA, then sets them all."""
     props = target.bl_rna.properties
     checked = [(k, _rna_value(props, k, v)) for k, v in values.items()]
-    for k, _ in checked:  # files, scripts, non-object pointers: same rules as prop
+    for k, v in checked:  # files, scripts, non-object pointers, limits: same rules as prop
         check_settable(target, props[k], object_pointers=True)
+        check_limit(target, k, v)
     for k, v in checked:
         setattr(target, k, v)
 

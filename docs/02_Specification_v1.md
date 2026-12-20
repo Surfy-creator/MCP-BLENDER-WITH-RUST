@@ -85,7 +85,10 @@ client, runs typed operations on the main thread, and holds the gated Python exe
   write an outside file are removed too — their nested settings included (IES, OSL script, mesh
   cache, ocean, fluid/cloth/particle caches, geometry-nodes Import nodes, whose path may not come
   from a link) — rigid-body caches stop reading from outside, and OSL is switched off. Exporters
-  write textures by image name: names are made plain file names during an export. Files the user opens in
+  write textures by image name: names are made plain file names during an export. Linked blocks
+  are checked against their own library's folder; a strip inside a meta strip takes the whole meta
+  with it. If the cleanup fails, the file is closed again (empty scene) and `open` reports an
+  error. Paths may not contain `{` `}` (Blender's output templates). Files the user opens in
   Blender are not touched. Limit: Blender reads a `.blend`'s linked libraries while opening it,
   before bmcp can act (their data is removed right after, but the files — network paths
   included — were reached): open only `.blend` files you trust.

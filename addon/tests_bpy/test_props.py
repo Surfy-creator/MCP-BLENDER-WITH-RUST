@@ -87,6 +87,16 @@ class PropTest(SceneTest):
         if hasattr(bpy.context.scene, "cycles"):
             self.refused("@scene", "cycles.shading_system", True)
 
+    def test_modifier_limits_hold_for_prop_and_mod(self):
+        batch(["mod", {"on": "Cube", "type": "SUBSURF", "name": "Sub"}])
+        self.assertIn("at most 6", self.refused("Cube", 'modifiers["Sub"].levels', 11))
+        prop("Cube", 'modifiers["Sub"].levels', 3)
+        with self.assertRaises(BatchError) as cm:
+            batch(["mod", {"on": "Cube", "type": "REMESH", "set": {"octree_depth": 24}}])
+        self.assertIn("at most 10", str(cm.exception))
+        self.assertIn("OSL", self.refused("@scene", "cycles.shading_system", True)
+                      if hasattr(bpy.context.scene, "cycles") else "OSL")
+
     def test_bad_paths(self):
         for path in ["", "x" * 300, "location.", "nothing.at_all", "location[0]"]:
             self.refused("Cube", path, 1)

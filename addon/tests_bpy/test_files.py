@@ -189,6 +189,48 @@ class FilesTest(SceneTest):
         if hasattr(bpy.context.scene, "cycles"):
             self.assertFalse(bpy.context.scene.cycles.shading_system)
 
+    def test_open_removes_meta_strips_and_still_scrubs_nodes(self):
+        ed = bpy.context.scene.sequence_editor_create()
+        meta = ed.strips.new_meta("meta", 2, 1)
+        meta.strips.new_image("inner", self.secret_png(), 1, 1)
+        group = bpy.data.node_groups.new("gn", "GeometryNodeTree")
+        group.nodes.new("GeometryNodeImportSTL").inputs["Path"].default_value = os.path.join(
+            self.outside, "s.stl")
+        group.use_fake_user = True
+        batch(["save", {"path": "m.blend", "copy": True}])
+        out = batch(["open", {"path": "m.blend"}])
+        self.assertIn("outside files unlinked", out)
+        self.assertFalse(list(bpy.context.scene.sequence_editor.strips_all))
+        self.assertFalse(bpy.data.node_groups["gn"].nodes)
+
+    def test_open_checks_linked_blocks_against_their_library(self):
+        img = bpy.data.images.load(self.secret_png())
+        mat = bpy.data.materials.new("LibMat")
+        mat.use_nodes = True
+        mat.node_tree.nodes.new("ShaderNodeTexImage").image = img
+        os.makedirs(self.work, exist_ok=True)
+        lib = os.path.join(self.work, "lib.blend")
+        bpy.data.libraries.write(lib, {mat}, path_remap="RELATIVE_ALL")
+        bpy.data.materials.remove(mat)
+        bpy.data.images.remove(img)
+        with bpy.data.libraries.load(lib, link=True) as (_, dst):
+            dst.materials = ["LibMat"]
+        bpy.data.objects["Cube"].data.materials[0] = dst.materials[0]
+        batch(["save", {"path": "main.blend", "copy": True}])
+        batch(["open", {"path": "main.blend"}])
+        self.assertFalse([i for i in bpy.data.images if i.library])
+
+    def test_open_fails_closed_when_cleanup_fails(self):
+        from bmcp import files
+
+        batch(["save", {"path": "c.blend", "copy": True}])
+        real = files.scrub_external
+        files.scrub_external = lambda *a: 1 / 0
+        self.addCleanup(setattr, files, "scrub_external", real)
+        self.assertIn("closed again", self.refused(["open", {"path": "c.blend"}]))
+        self.assertEqual(bpy.data.filepath, "")
+        self.assertFalse(bpy.data.objects)
+
     def test_look_headless(self):
         r = bpy.context.scene.render
         before = (r.engine, r.resolution_x, r.use_compositing)

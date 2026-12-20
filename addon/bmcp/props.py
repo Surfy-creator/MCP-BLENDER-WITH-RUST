@@ -20,6 +20,9 @@ _DENIED_PROPS = {"shading_system"}
 _DENIED_HEAD = re.compile(r"driver|animation_data|library", re.IGNORECASE)
 _DENIED_SUBTYPES = {"FILE_PATH", "DIR_PATH", "FILE_NAME", "BYTE_STRING"}
 MAX_STRING = 1024
+# Modifier settings one call could freeze Blender with (applied by prop and mod alike).
+MOD_LIMITS = {"levels": 6, "render_levels": 6, "count": 1000, "iterations": 100,
+              "octree_depth": 10, "steps": 1024, "render_steps": 1024}
 
 
 @edit
@@ -44,8 +47,10 @@ def prop(args):
     check_settable(target, rna)
     if "value" not in args:
         raise ValueError("missing arg 'value'")
+    value = _checked(rna, args["value"])
+    check_limit(target, attr, value)
     try:
-        setattr(target, attr, _checked(rna, args["value"]))
+        setattr(target, attr, value)
     except TypeError as e:  # Blender's own validation (dynamic enums, ranges)
         raise ValueError(str(e).splitlines()[0][:120]) from None
     return f"{attr}={_show(getattr(target, attr))}"
@@ -76,6 +81,13 @@ def _resolve(root, head):
     return target
 
 
+def check_limit(owner, attr, value):
+    """ValueError when a modifier setting goes past MOD_LIMITS (shared with mod)."""
+    top = MOD_LIMITS.get(attr)
+    if top is not None and isinstance(owner, bpy.types.Modifier) and value > top:
+        raise ValueError(f"{attr} is at most {top}")
+
+
 def check_settable(owner, rna, *, object_pointers=False):
     """PermissionError unless `rna` on `owner` is safe to set from a request (shared with mod)."""
     if owner.bl_rna.identifier in _DENIED_OWNERS or type(owner).__name__ in _DENIED_OWNERS:
@@ -83,9 +95,10 @@ def check_settable(owner, rna, *, object_pointers=False):
     # Reached through a pointer (script.lines[0].body): the owning datablock decides.
     if type(getattr(owner, "id_data", None)).__name__ in _DENIED_OWNERS:
         raise PermissionError("text blocks and libraries are not settable")
-    if rna.identifier in _DENIED_PROPS or (
-            rna.identifier == "name" and isinstance(owner, bpy.types.ID)):
-        raise PermissionError(f"{rna.identifier} is refused here (rename objects with rename)")
+    if rna.identifier in _DENIED_PROPS:
+        raise PermissionError(f"{rna.identifier} is refused (OSL scripts can read any file)")
+    if rna.identifier == "name" and isinstance(owner, bpy.types.ID):
+        raise PermissionError("datablock names are refused here (rename objects with rename)")
     if rna.type == "COLLECTION" or (rna.type == "POINTER" and not (
             object_pointers and rna.fixed_type.identifier == "Object")):
         raise PermissionError(f"{rna.identifier}: pointer and collection properties are not settable")
