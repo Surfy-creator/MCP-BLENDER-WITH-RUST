@@ -23,13 +23,15 @@ from .ops import gui_override, tool, undo_step
 from .server import BatchError, Deferred, short_error
 
 LOG_TEXT, PENDING_TEXT, LOG_FILE = "bmcp-py-log", "bmcp-py-pending", "py-log.txt"
-LOG_LINES, LOG_BYTES = 500, 1 << 20
+LOG_LINES, LOG_BYTES, LOG_KEEP = 500, 1 << 20, 3  # mirror lines, file size, old files kept
 MAX_CODE, MAX_OUT, MAX_RESULT = 1 << 20, 4000, 16000
 COOLDOWN = 10.0  # seconds after the user refuses during which new ask calls are refused
 OFF = "py is off: turn it on in Blender > Preferences > Add-ons > bmcp (never over the socket)"
 _pending = {}  # the one call waiting for the user's answer in ask mode
 _refused_at = [0.0]
 _last = [""]  # last line written to the record: what the panel shows, whatever a .blend carries
+_mirrored = [False]  # a mirror existed when the save began
+SAVE_HANDLERS = (("save_pre", "on_save_pre"), ("save_post", "on_save_post"))
 
 
 class PyError(BatchError):
@@ -71,7 +73,9 @@ def run(code):
         with contextlib.redirect_stdout(out):
             exec(compile(code, "<bmcp py>", "exec"), ns)  # noqa: S102 — the point of py, gated above
     except BaseException as e:  # noqa: BLE001 — user code: any error (SystemExit too) is the answer
-        raise PyError(f"{_where(e)}{type(e).__name__}: {e}") from None
+        printed = out.getvalue().strip()
+        seen = f" | stdout …{printed[-60:]!r}" if printed else ""  # what it printed before failing
+        raise PyError(f"{_where(e)}{type(e).__name__}: {str(e)[:100]}{seen}") from None
     finally:
         undo_step("bmcp: py")
     return _answer(ns.get("result"), out.getvalue())
@@ -109,7 +113,7 @@ def log_path():
 
 def audit(current, decision, code):
     """One log line, written before the code runs (or is refused). The file is the record: append
-    only, kept outside any .blend; the text block only mirrors its tail."""
+    only, kept outside any .blend; the text block only mirrors its tail, and is never saved."""
     first = next((ln.strip() for ln in code.splitlines() if ln.strip()), "")
     digest = hashlib.sha256(code.encode()).hexdigest()[:16]
     line = (f"{time.strftime('%Y-%m-%d %H:%M:%S')} {current} {decision} {len(code.encode())}B "
@@ -118,7 +122,10 @@ def audit(current, decision, code):
     path = log_path()
     os.makedirs(os.path.dirname(path), exist_ok=True)
     if os.path.exists(path) and os.path.getsize(path) > LOG_BYTES:
-        os.replace(path, path + ".old")
+        for n in range(LOG_KEEP - 1, 0, -1):  # py-log.txt.1 → .2 → .3: refusals cannot flush runs
+            if os.path.exists(f"{path}.{n}"):
+                os.replace(f"{path}.{n}", f"{path}.{n + 1}")
+        os.replace(path, path + ".1")
     with open(path, "a", encoding="utf-8") as f:
         f.write(line + "\n")
     _last[0] = line
@@ -197,7 +204,7 @@ def answer(accepted, why="refused by the user"):
         call.finish(err=f"not run: the py log could not be written ({e.strerror})")
         return "not run: log not writable"
     if not accepted:
-        if why == "refused by the user":
+        if why.startswith("refused"):  # Cancel, Enter, Run unticked: not a file load
             _refused_at[0] = time.monotonic()
         call.finish(err=f"not run: {why}")
         return why
@@ -209,10 +216,26 @@ def answer(accepted, why="refused by the user"):
 
 
 @bpy.app.handlers.persistent
+def on_save_pre(*_args):
+    """The mirror is taken out of every saved file: the log must not travel in shared .blends."""
+    text = bpy.data.texts.get(LOG_TEXT)
+    _mirrored[0] = text is not None
+    if text is not None:
+        bpy.data.texts.remove(text)
+
+
+@bpy.app.handlers.persistent
+def on_save_post(*_args):
+    if _mirrored[0] and os.path.exists(log_path()):
+        _mirror(log_path())
+
+
+@bpy.app.handlers.persistent
 def on_load_post(*_args):
-    """An opened .blend may carry its own `bmcp-py-log`: show the record instead."""
+    """A .blend saved before bmcp kept the mirror out of files may carry an old `bmcp-py-log`:
+    it shows the record instead."""
     path = log_path()
-    if os.path.exists(path):
+    if LOG_TEXT in bpy.data.texts and os.path.exists(path):
         _mirror(path)
 
 
@@ -221,3 +244,13 @@ def on_load(*_args):
     """A file load closes the dialog: not the user's refusal, and the code must not run."""
     if _pending:
         answer(False, why="cancelled: a file was opened")
+
+
+def keep_log_out_of_saves(on=True):
+    """GUI and headless alike: no saved .blend carries the log mirror."""
+    for kind, name in SAVE_HANDLERS:
+        handlers, fn = getattr(bpy.app.handlers, kind), globals()[name]
+        if fn in handlers:
+            handlers.remove(fn)
+        if on:
+            handlers.append(fn)

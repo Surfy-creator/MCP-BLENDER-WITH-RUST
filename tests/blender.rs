@@ -69,7 +69,7 @@ impl Home {
             .args(["headless", "--py", py])
             .env("BMCP_HOME", &self.dir)
             .env("BLENDER_EXE", blender_exe())
-            .env("BMCP_ADDON_PARENT", addon_parent())
+            .env_remove("BMCP_ADDON_PARENT") // the add-on embedded in the binary, as users get it
             .stdout(Stdio::null())
             .spawn()
             .expect("start bmcp headless");
@@ -355,10 +355,12 @@ fn addon_ops_inside_blender() {
 fn reference_scenario_bytes() {
     let mut home = Home::new("t4");
     home.spawn();
+    write_png(&home.dir.join("work").join("wood.png"));
     let steps = [
         ("help", json!({})),
         ("help", json!({"op": "add"})),
         ("help", json!({"op": "mat"})),
+        ("help", json!({"op": "tex"})),
         ("help", json!({"op": "xf"})),
         ("help", json!({"op": "render"})),
         (
@@ -369,7 +371,8 @@ fn reference_scenario_bytes() {
             ["add", {"type": "plane", "name": "Floor", "size": 10}],
             ["mat", {"name": "Red", "color": [0.8, 0.1, 0.1], "on": "Box"}],
             ["mat", {"name": "Blue", "color": [0.1, 0.2, 0.8], "rough": 0.3, "on": "Ball"}],
-            ["mat", {"name": "Grey", "color": [0.5, 0.5, 0.5], "on": "Floor"}]]}),
+            ["mat", {"name": "Grey", "color": [0.5, 0.5, 0.5], "on": "Floor"}],
+            ["tex", {"mat": "Grey", "path": "wood.png"}]]}),
         ),
         (
             "ops",
@@ -402,6 +405,39 @@ fn reference_scenario_bytes() {
     eprintln!("T4 total tool I/O: {total} bytes");
     assert!(home.dir.join("work").join("t4.png").is_file());
     assert!(total <= 3000, "T4 {total} bytes");
+}
+
+/// A .blend saved by a headless Blender never carries the py log mirror (`serve_blocking` sets
+/// the save handlers, not only the GUI).
+#[test]
+#[ignore = "needs Blender: set BLENDER_EXE"]
+fn headless_save_keeps_the_py_log_out() {
+    let mut home = Home::new("logsave");
+    let (_pid, session) = home.spawn_bmcp("on");
+    let mut c = Client::connect(&session).unwrap();
+    let mirrored = c.call("py", json!({"code": "result = 'bmcp-py-log' in D.texts"}));
+    assert_eq!(mirrored.unwrap(), true); // the session has a mirror that could leak
+    c.call("batch", json!({"ops": [["save", {"path": "t.blend"}]]}))
+        .unwrap();
+    let saved = c
+        .call(
+            "py",
+            json!({"code": "import os\np = os.path.join(os.environ['BMCP_HOME'], 'work', 't.blend')\n\
+                with bpy.data.libraries.load(p) as (src, _):\n    result = sorted(src.texts)"}),
+        )
+        .unwrap();
+    assert_eq!(saved, json!([]), "texts in the saved file: {saved}");
+}
+
+/// A 1x1 wood-brown PNG, enough for an image texture.
+fn write_png(path: &Path) {
+    const PNG: [u8; 69] = [
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2,
+        0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99, 232, 138, 209, 3, 0,
+        2, 136, 1, 21, 120, 251, 90, 66, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ];
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, PNG).unwrap();
 }
 
 /// A headless Blender started by `bmcp headless` stops when that bmcp dies, even killed.
@@ -559,7 +595,7 @@ fn py_on_through_mcp() {
     assert_eq!(text(0), r#"{"n":3}"#);
     assert_eq!(text(1).trim(), "4");
     assert_eq!(replies[2]["result"]["isError"], true);
-    assert_eq!(text(2), "line 2: ValueError: boom");
+    assert_eq!(text(2), "line 2: ValueError: boom | stdout …'hi'");
 }
 
 /// Killed while Blender runs a long py call: Blender still ends within its grace period.

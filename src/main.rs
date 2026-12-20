@@ -1,6 +1,6 @@
 use bmcp::{bridge::Client, headless, install, mcp, tools};
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{ExitCode, Stdio};
 
 const USAGE: &str = "usage: bmcp <scene|ops|look|py|help> ['<json>'|@file.json]
@@ -50,14 +50,14 @@ fn cli_tool(tool: &str, arg: Option<&str>) -> Result<(), String> {
             }
         }
     };
-    println!("{}", tools::call(tool, args)?.text);
+    bmcp::say!("{}", tools::call(tool, args)?.text);
     Ok(())
 }
 
 fn ping() -> Result<(), String> {
     let mut c = Client::connect_default()?;
     let v = c.call("ping", json!({}))?;
-    println!("pid {} · {}", c.pid, tools::render(v));
+    bmcp::say!("pid {} · {}", c.pid, tools::render(v));
     Ok(())
 }
 
@@ -95,10 +95,18 @@ fn run_headless(args: &[String]) -> Result<(), String> {
         }
     }
     let blender = install::find_blender(blender.as_deref())?.path;
-    let addon = addon.ok_or("add-on not found: pass --addon (folder containing bmcp/)")?;
+    // Without --addon: the add-on embedded in this binary, in bmcp's own folder.
+    let addon = match addon {
+        Some(a) => a,
+        None => install::stage_addon()?,
+    };
+    serve(&blender, &addon, blend.as_deref(), py)
+}
+
+fn serve(blender: &Path, addon: &Path, blend: Option<&Path>, py: &str) -> Result<(), String> {
     // Blender holds the read end of this pipe: when bmcp ends (even killed), it sees EOF and
     // stops, so a headless Blender never outlives the bmcp that started it.
-    let mut child = headless::command(&blender, &addon, blend.as_deref())
+    let mut child = headless::command(blender, addon, blend)
         .env("BMCP_PY", py)
         .env("BMCP_WATCH_STDIN", "1")
         .stdin(Stdio::piped())

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""File ops (save, open, import, export, render) and the `look` tool.
+"""File ops (save, open, import, export, render, tex) and the `look` tool.
 
 Every path goes through paths.confine() against roots fixed on Blender's side. A file that bmcp
 loads (open, import) can point further out (glTF uri, .mtl maps, images and libraries of a .blend):
@@ -8,13 +8,16 @@ right after the load those references are removed, so their content never reache
 only write inside the roots."""
 
 import base64
+import json
 import os
 import re
+import struct
 from contextlib import contextmanager
 
 import bpy
 
 from . import paths
+from .edits import principled
 from .ops import edit, gui_override, obj, tool, want
 
 BLEND = {".blend"}
@@ -35,6 +38,8 @@ EXPORTERS = {
     ".stl": lambda p: bpy.ops.wm.stl_export(filepath=p, export_selected_objects=True),
 }
 IMAGES = {".png": "PNG", ".jpg": "JPEG", ".jpeg": "JPEG"}
+TEXTURES = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".exr", ".webp"}
+TEX_INPUTS = {"color": "Base Color", "rough": "Roughness", "normal": "Normal"}
 _EXTERNAL = ("images", "sounds", "movieclips", "volumes", "cache_files", "fonts", "libraries")
 
 
@@ -248,17 +253,86 @@ def open_(args):
     return _scrubbed(f"{_short(p)}: {len(bpy.context.scene.objects)} objects", n)
 
 
+def _check_gltf_uris(p):
+    """A glTF's buffers and images are read by the importer before anything can be scrubbed:
+    each file they name must sit under the allowed folders. The path is worked out the way
+    Blender's importer does it (io_scene_gltf2: load_uri, uri_to_path), so both see one file."""
+    doc = _gltf_json(p)
+    for item in [*(doc.get("buffers") or []), *(doc.get("images") or [])]:
+        uri = item.get("uri") if isinstance(item, dict) else None
+        if not isinstance(uri, str) or (uri.startswith("data:") and ";base64," in uri):
+            continue  # embedded: the importer decodes it and opens no file
+        if re.match(r"^[A-Za-z][A-Za-z0-9+.-]+:", uri):  # data: without base64, file:, http:...
+            raise paths.PathError(f"glTF uri {uri[:40]!r}: only relative paths or base64 data")
+        confine(os.path.join(os.path.dirname(p), _uri_to_path(uri)))
+
+
+def _uri_to_path(uri):
+    """Blender's io_scene_gltf2 uri_to_path: backslashes as slashes, percent-decoded, normpath."""
+    raw = uri.replace("\\", "/").encode()
+    raw = re.sub(rb"%([0-9A-Fa-f]{2})", lambda m: bytes([int(m[1], 16)]), raw)
+    return os.path.normpath(raw.decode("utf-8", "replace"))
+
+
+def _gltf_json(p):
+    """The JSON of a .gltf, or the JSON chunk of a .glb (the binary chunk is not read)."""
+    with open(p, "rb") as f:
+        if p.lower().endswith(".glb"):
+            head = f.read(20)
+            if len(head) < 20 or head[:4] != b"glTF" or head[16:20] != b"JSON":
+                raise ValueError("not a GLB file")
+            raw = f.read(struct.unpack_from("<I", head, 12)[0])
+        else:
+            raw = f.read()
+    try:
+        doc = json.loads(raw)
+    except ValueError as e:
+        raise ValueError(f"glTF JSON: {e}") from None
+    if not isinstance(doc, dict):
+        raise TypeError("glTF JSON is not an object")
+    return doc
+
+
 @edit
 def import_(args):
     """Import glTF/GLB, FBX, OBJ or STL into the scene.
     path: str — existing file under the allowed folders"""
     p = confine(want(args, "path", "str"), must_exist=True, exts=set(IMPORTERS))
+    if p.lower().endswith((".gltf", ".glb")):
+        _check_gltf_uris(p)
     before, blocks = set(bpy.data.objects), external_blocks()
     with bpy.context.temp_override(**gui_override()):
         _blender_op(IMPORTERS[os.path.splitext(p)[1].lower()], p)
     new = sorted(o.name for o in set(bpy.data.objects) - before)
     names = ",".join(new[:8]) + (f",… +{len(new) - 8}" if len(new) > 8 else "")
     return _scrubbed(f"{len(new)} objects: {names}", scrub_external(blocks))
+
+
+@edit
+def tex(args):
+    """Image texture into a material (made by mat): base color, roughness or normal map.
+    mat: material name; path: .png/.jpg/.tif/.exr/.webp under the allowed folders
+    to: color|rough|normal (color)"""
+    m = bpy.data.materials.get(want(args, "mat", "str"))
+    if m is None or m.node_tree is None:
+        raise ValueError("no material with nodes by that name (create it with mat)")
+    to = want(args, "to", "str", "color")
+    if to not in TEX_INPUTS:
+        raise ValueError("to must be color, rough or normal")
+    p = confine(want(args, "path", "str"), must_exist=True, exts=TEXTURES)
+    img = bpy.data.images.load(p, check_existing=True)
+    if to != "color":
+        img.colorspace_settings.name = "Non-Color"  # data, not colour
+    tree, bsdf = m.node_tree, principled(m.node_tree)
+    node = tree.nodes.new("ShaderNodeTexImage")
+    node.image = img
+    out = node.outputs["Color"]
+    if to == "normal":
+        normal_map = tree.nodes.new("ShaderNodeNormalMap")
+        tree.links.new(out, normal_map.inputs["Color"])
+        out = normal_map.outputs["Normal"]
+    tree.links.new(out, bsdf.inputs[TEX_INPUTS[to]])
+    return f"{img.name} -> {m.name}.{to}"
 
 
 @edit

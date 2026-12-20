@@ -32,7 +32,7 @@ const FILES: [(&str, &str); 13] = embed!(
     "ui.py",
     "wire.py",
 );
-const MIN_BLENDER: [u32; 2] = [4, 2];
+const MIN_BLENDER: [u32; 2] = [5, 0]; // compositor node groups, strips_all, File Output paths
 /// Longest line `doctor` prints.
 const LINE: usize = 100;
 
@@ -168,17 +168,18 @@ fn os(args: &[&str]) -> Vec<OsString> {
 
 // -- install ----------------------------------------------------------------------------------
 
-/// `bmcp install`: validate, build and install the embedded extension, enabled, in Blender's
-/// `user_default` repository; then the line that registers bmcp with Claude Code.
+/// `bmcp install`: validate, build and install the embedded extension in Blender's
+/// `user_default` repository, enable it and save the preferences; then the line that registers
+/// bmcp with Claude Code.
 pub fn install(flag: Option<&Path>) -> Result<(), String> {
     let blender = find_blender(flag)?;
-    println!("ok   Blender ({}): {}", blender.via, blender.path.display());
+    crate::say!("ok   Blender ({}): {}", blender.via, blender.path.display());
     let dist = bmcp_home().join("dist");
     let stage = fresh_dir()?;
     let done = stage_and_install(&blender.path, &stage.join("bmcp"), &dist);
     let _ = fs::remove_dir_all(&stage);
     done?;
-    println!("register it with Claude Code:\n  {}", claude_add_line()?);
+    crate::say!("register it with Claude Code:\n  {}", claude_add_line()?);
     Ok(())
 }
 
@@ -192,12 +193,30 @@ fn fresh_dir() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+/// `<bmcp home>/addon`, holding the embedded add-on as `bmcp/` (for `bmcp headless`): one
+/// folder per user that is reused, so a killed headless leaves nothing behind. A file is
+/// rewritten only when it differs, so a running headless never sees it change under it.
+pub fn stage_addon() -> Result<PathBuf, String> {
+    let parent = bmcp_home().join("addon");
+    write_addon(&parent.join("bmcp"))?;
+    Ok(parent)
+}
+
+fn write_addon(src: &Path) -> Result<(), String> {
+    let io = |what: &Path, e: std::io::Error| format!("{}: {e}", what.display());
+    fs::create_dir_all(src).map_err(|e| io(src, e))?;
+    for (name, text) in FILES {
+        let path = src.join(name);
+        if fs::read_to_string(&path).ok().as_deref() != Some(text) {
+            fs::write(&path, text).map_err(|e| io(&path, e))?;
+        }
+    }
+    Ok(())
+}
+
 fn stage_and_install(blender: &Path, src: &Path, dist: &Path) -> Result<(), String> {
     let io = |what: &Path, e: std::io::Error| format!("{}: {e}", what.display());
-    fs::create_dir(src).map_err(|e| io(src, e))?;
-    for (name, text) in FILES {
-        fs::write(src.join(name), text).map_err(|e| io(src, e))?;
-    }
+    write_addon(src)?;
     fs::create_dir_all(dist).map_err(|e| io(dist, e))?;
     let zip = dist.join(zip_name()?);
     let _ = fs::remove_file(&zip); // a stale zip must not pass for a fresh build
@@ -206,7 +225,7 @@ fn stage_and_install(blender: &Path, src: &Path, dist: &Path) -> Result<(), Stri
         if success.is_some_and(|s| !out.to_lowercase().contains(&s)) {
             return Err(format!("{label}: {}", last_error(&out)));
         }
-        println!("ok   {label}");
+        crate::say!("ok   {label}");
     }
     Ok(())
 }
@@ -217,7 +236,7 @@ fn steps(
     src: &Path,
     dist: &Path,
     zip: &Path,
-) -> [(&'static str, Vec<OsString>, Option<String>); 3] {
+) -> [(&'static str, Vec<OsString>, Option<String>); 4] {
     let args = |parts: &[&OsStr]| parts.iter().map(|p| p.to_os_string()).collect();
     let s = OsStr::new;
     let ext = [s("--factory-startup"), s("--command"), s("extension")];
@@ -257,8 +276,25 @@ fn steps(
             ),
             Some(installed),
         ),
+        (
+            // `install-file --enable` does not save the preferences: a fresh profile would
+            // start Blender with bmcp installed but off.
+            "enable",
+            args(&[
+                s("--background"),
+                s("--disable-autoexec"),
+                s("--python-expr"),
+                s(ENABLE_EXPR),
+            ]),
+            Some("bmcp-enabled=1".into()),
+        ),
     ]
 }
+
+/// Enables bmcp from the user's preferences and saves them; prints `bmcp-enabled=1` on success.
+const ENABLE_EXPR: &str = "import bpy,sys;m='bl_ext.user_default.bmcp';\
+    bpy.ops.preferences.addon_enable(module=m);bpy.ops.wm.save_userpref();\
+    sys.stdout.write('bmcp-enabled=%d\\n' % (m in bpy.context.preferences.addons))";
 
 /// `<id>-<version>.zip`, the name Blender's `extension build` gives the package.
 fn zip_name() -> Result<String, String> {
@@ -303,7 +339,7 @@ pub fn doctor(flag: Option<&Path>) -> Result<(), String> {
     let mut failed = 0;
     let mut show = |c: Check| {
         failed += usize::from(c.is_err());
-        println!("{}", line(&c));
+        crate::say!("{}", line(&c));
     };
     let blender = find_blender(flag);
     show(blender_check(&blender));
@@ -344,7 +380,7 @@ fn blender_check(found: &Result<Found, String>) -> Check {
     let shown = format!("Blender {version} ({}): {}", b.via, b.path.display());
     match numbers(version)[..] >= MIN_BLENDER[..] {
         true => Ok(shown),
-        false => Err(format!("{shown}; fix: install Blender 4.2 or later")),
+        false => Err(format!("{shown}; fix: install Blender 5.0 or later")),
     }
 }
 
@@ -360,11 +396,28 @@ fn parse_version(out: &str) -> Option<&str> {
 fn extension_check(blender: &Path) -> Check {
     let args = os(&["--factory-startup", "--command", "extension", "list"]);
     let out = run_blender(blender, &args).map_err(|e| format!("extension list: {e}"))?;
-    match out.lines().any(|l| l.trim_start().starts_with("bmcp [")) {
-        true => Ok("extension bmcp installed (blender extension list)".into()),
-        false => Err("extension bmcp not installed; fix: bmcp install".into()),
+    if !out.lines().any(|l| l.trim_start().starts_with("bmcp [")) {
+        return Err("extension bmcp not installed; fix: bmcp install".into());
+    }
+    // `extension list` does not say enabled: ask Blender with the user's own preferences.
+    let args = os(&[
+        "--background",
+        "--disable-autoexec",
+        "--python-expr",
+        ENABLED_EXPR,
+    ]);
+    let out = run_blender(blender, &args).map_err(|e| format!("extension state: {e}"))?;
+    match out.lines().any(|l| l.trim() == "bmcp-enabled=1") {
+        true => Ok("extension bmcp installed and enabled".into()),
+        false => Err(
+            "extension bmcp installed but disabled; fix: enable it in Preferences > Add-ons".into(),
+        ),
     }
 }
+
+/// Prints `bmcp-enabled=1` when an add-on named bmcp (any extension repository) is enabled.
+const ENABLED_EXPR: &str = "import bpy,sys;sys.stdout.write('bmcp-enabled=%d\\n' % \
+    any(k.rsplit('.', 1)[-1] == 'bmcp' for k in bpy.context.preferences.addons.keys()))";
 
 /// Session files of `dir`: each live one answers; a gone one is removed (`Client::connect_in`).
 /// Then a ping through the first live one.
@@ -518,6 +571,9 @@ mod tests {
             "--command extension install-file -r user_default --enable d/b.zip"
         );
         assert_eq!(s[2].2.as_deref(), Some("installed \"bmcp\""));
+        let enable = args(3).into_string().unwrap();
+        assert!(enable.starts_with("--background --disable-autoexec --python-expr "));
+        assert_eq!(s[3].2.as_deref(), Some("bmcp-enabled=1"));
     }
 
     #[test]
@@ -525,8 +581,8 @@ mod tests {
         let out = "Read prefs\nBlender 5.3.1\n\tbuild date: x\n";
         assert_eq!(parse_version(out), Some("5.3.1"));
         assert_eq!(parse_version("Blender 4.2.0 LTS"), Some("4.2.0"));
-        assert!(numbers("4.10.0")[..] >= MIN_BLENDER[..]);
-        assert!(numbers("4.1.1")[..] < MIN_BLENDER[..]);
+        assert!(numbers("5.10.0")[..] >= MIN_BLENDER[..]);
+        assert!(numbers("4.5.3")[..] < MIN_BLENDER[..]);
     }
 
     #[test]

@@ -7,6 +7,7 @@ import os
 import tempfile
 
 import bpy
+from bmcp.server import BatchError
 from helpers import SceneTest, batch, call
 
 
@@ -61,7 +62,7 @@ class FilesTest(SceneTest):
         self.refused(["import", {"path": "missing.glb"}])
         self.refused(["import", {"path": self.secret_png()}])
 
-    def test_gltf_uri_outside_is_unlinked(self):
+    def test_gltf_image_uri_outside_is_refused(self):
         secret = self.secret_png()
         batch(["export", {"path": "m.gltf", "names": ["Cube"]}])
         gltf_path = os.path.join(self.work, "m.gltf")
@@ -73,8 +74,8 @@ class FilesTest(SceneTest):
         doc["meshes"][0]["primitives"][0]["material"] = 0
         with open(gltf_path, "w") as f:
             json.dump(doc, f)
-        out = batch(["import", {"path": "m.gltf"}])
-        self.assertIn("1 outside files unlinked", out)
+        with self.assertRaises(BatchError):  # refused before the importer reads anything
+            batch(["import", {"path": "m.gltf"}])
         self.assertFalse(any(os.path.basename(i.filepath) == "secret.png" for i in bpy.data.images))
 
     def test_obj_mtl_map_outside_is_unlinked(self):
@@ -265,3 +266,98 @@ class FilesTest(SceneTest):
         self.assertEqual(inline["mime"], "image/jpeg")
         with self.assertRaises(ValueError):
             call("look", max=5000)
+
+    def png(self, name):
+        os.makedirs(self.work, exist_ok=True)
+        img = bpy.data.images.new("src", 8, 8)
+        path = os.path.join(self.work, name)
+        img.save(filepath=path)
+        bpy.data.images.remove(img)
+        return path
+
+    def test_texture_goes_to_color_rough_and_normal(self):
+        self.png("wood.png")
+        out = batch(["mat", {"name": "Wood", "on": "Cube"}],
+                    ["tex", {"mat": "Wood", "path": "wood.png"}],
+                    ["tex", {"mat": "Wood", "path": "wood.png", "to": "rough"}],
+                    ["tex", {"mat": "Wood", "path": "wood.png", "to": "normal"}])
+        tree = bpy.data.materials["Wood"].node_tree
+        bsdf = next(n for n in tree.nodes if n.type == "BSDF_PRINCIPLED")
+        for socket in ("Base Color", "Roughness", "Normal"):
+            self.assertTrue(bsdf.inputs[socket].is_linked, socket)
+        self.assertEqual(bsdf.inputs["Normal"].links[0].from_node.type, "NORMAL_MAP")
+        self.assertIn("Wood.color", str(out))
+
+    def test_texture_outside_the_roots_or_bad_args_is_refused(self):
+        batch(["mat", {"name": "Wood"}])
+        outside = os.path.join(os.path.dirname(self.home), "outside.png")
+        for args in ({"mat": "Wood", "path": outside}, {"mat": "Nope", "path": "x.png"},
+                     {"mat": "Wood", "path": "x.png", "to": "bump"},
+                     {"mat": "Wood", "path": "notes.txt"}):
+            with self.assertRaises(BatchError, msg=args):
+                batch(["tex", args])
+        self.assertFalse(any(n.type == "TEX_IMAGE" for n in bpy.data.materials["Wood"].node_tree.nodes))
+
+    def gltf(self, name, uri):
+        """A one-triangle glTF whose buffer is the file `uri` (36 bytes written beside it)."""
+        doc = {"asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
+               "nodes": [{"mesh": 0, "name": "Leak"}],
+               "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+               "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3,
+                              "type": "VEC3", "min": [0, 0, 0], "max": [7, 7, 0]}],
+               "bufferViews": [{"buffer": 0, "byteLength": 36}],
+               "buffers": [{"byteLength": 36, "uri": uri}]}
+        os.makedirs(self.work, exist_ok=True)
+        with open(os.path.join(self.work, name), "w") as f:
+            json.dump(doc, f)
+        return doc
+
+    def test_gltf_buffer_inside_the_roots_imports(self):
+        self.gltf("ok.gltf", "tri.bin")
+        with open(os.path.join(self.work, "tri.bin"), "wb") as f:
+            f.write(bytes(36))
+        self.assertIn("1 objects: Leak", str(batch(["import", {"path": "ok.gltf"}])))
+
+    def test_gltf_buffer_outside_the_roots_is_refused(self):
+        with open(os.path.join(self.outside, "secret.bin"), "wb") as f:
+            f.write(bytes(range(36)))
+        for uri in ("../../outside/secret.bin", "..%2F..%2Foutside%2Fsecret.bin",
+                    "..\\..\\outside\\secret.bin", os.path.join(self.outside, "secret.bin"),
+                    "file:///etc/passwd", "data:x/../../../outside/secret.bin",
+                    "data:application/octet-stream/../../../outside/secret.bin"):
+            self.gltf("leak.gltf", uri)
+            with self.assertRaises(BatchError, msg=uri):
+                batch(["import", {"path": "leak.gltf"}])
+            self.assertNotIn("Leak", bpy.data.objects, uri)
+
+    def test_glb_json_chunk_is_checked_too(self):
+        with open(os.path.join(self.outside, "secret.bin"), "wb") as f:
+            f.write(bytes(36))
+        doc = self.gltf("unused.gltf", "../../outside/secret.bin")
+        js = json.dumps(doc).encode()
+        js += b" " * (-len(js) % 4)
+        glb = b"glTF" + (2).to_bytes(4, "little") + (12 + 8 + len(js)).to_bytes(4, "little")
+        glb += len(js).to_bytes(4, "little") + b"JSON" + js
+        with open(os.path.join(self.work, "leak.glb"), "wb") as f:
+            f.write(glb)
+        with self.assertRaises(BatchError):
+            batch(["import", {"path": "leak.glb"}])
+        self.assertNotIn("Leak", bpy.data.objects)
+
+    def test_gltf_data_image_without_base64_is_refused(self):
+        with open(os.path.join(self.outside, "secret.txt"), "w") as f:
+            f.write("TOPSECRET")
+        doc = self.gltf("img.gltf", "tri.bin")
+        with open(os.path.join(self.work, "tri.bin"), "wb") as f:
+            f.write(bytes(36))
+        doc["images"] = [{"uri": "data:x/../../../outside/secret.txt", "name": "LeakImg"}]
+        with open(os.path.join(self.work, "img.gltf"), "w") as f:
+            json.dump(doc, f)
+        with self.assertRaises(BatchError):
+            batch(["import", {"path": "img.gltf"}])
+        self.assertNotIn("LeakImg", bpy.data.images)
+
+    def test_gltf_base64_data_is_embedded_and_imports(self):
+        self.gltf("emb.gltf", "data:application/octet-stream;base64," + "A" * 48)
+        self.assertIn("1 objects: Leak", str(batch(["import", {"path": "emb.gltf"}])))
+

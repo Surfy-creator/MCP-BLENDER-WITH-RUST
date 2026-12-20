@@ -113,6 +113,25 @@ class PyTest(SceneTest):
             self.py("a = 1\nraise ValueError('x' * 300)")
         self.assertTrue(str(cm.exception).startswith("line 2: ValueError: xxx"))
 
+    def test_error_keeps_what_was_printed(self):
+        os.environ["BMCP_PY"] = "on"
+        with self.assertRaises(pyexec.PyError) as cm:
+            self.py("print('step 1 done')\nraise ValueError('boom')")
+        self.assertEqual(str(cm.exception), "line 2: ValueError: boom | stdout …'step 1 done'")
+
+    def test_log_keeps_three_old_files(self):
+        path = pyexec.log_path()
+        for n in range(5):  # five rotations
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(f"gen{n}\n" + "x" * pyexec.LOG_BYTES)
+            pyexec.audit("on", "run", "x = 1")
+        kept = sorted(os.listdir(os.path.dirname(path)))
+        self.assertEqual([k for k in kept if k.startswith("py-log")],
+                         ["py-log.txt", "py-log.txt.1", "py-log.txt.2", "py-log.txt.3"])
+        with open(path + ".3", encoding="utf-8") as f:
+            self.assertTrue(f.read().startswith("gen2"))
+
     def test_bad_code_is_logged_too(self):
         with self.assertRaises(ValueError):
             call("py", code=3)
@@ -162,6 +181,26 @@ class PyTest(SceneTest):
         self.assertIn("'a = 1'", pyexec.last_log_line())
         pyexec.on_load_post()
         self.assertNotIn("harmless", bpy.data.texts[pyexec.LOG_TEXT].as_string())
+        bpy.ops.wm.read_factory_settings(use_empty=True)  # a file without the block...
+        pyexec.on_load_post()
+        self.assertNotIn(pyexec.LOG_TEXT, bpy.data.texts)  # ...gets none
+
+    def test_run_unticked_starts_the_cooldown(self):
+        self.waiting("a = 1")
+        pyexec.answer(False, why="refused: Run without ticking 'I have read all of it'")
+        self.assertGreater(pyexec._refused_at[0], 0.0)
+
+    def test_saved_files_never_carry_the_log(self):
+        with self.assertRaises(PermissionError):
+            self.py("secret_project = 1")
+        self.assertIn(pyexec.LOG_TEXT, bpy.data.texts)
+        pyexec.keep_log_out_of_saves()  # what ui.register() and serve_blocking() both call
+        self.addCleanup(pyexec.keep_log_out_of_saves, on=False)
+        path = os.path.join(os.environ["BMCP_HOME"], "shared.blend")
+        bpy.ops.wm.save_as_mainfile(filepath=path, copy=True)
+        with bpy.data.libraries.load(path) as (src, _):
+            self.assertNotIn(pyexec.LOG_TEXT, list(src.texts))
+        self.assertIn(pyexec.LOG_TEXT, bpy.data.texts)  # still mirrored in this session
 
     def test_unwritable_log_means_no_run(self):
         c = self.waiting("bpy.ops.mesh.primitive_monkey_add()")
@@ -192,3 +231,6 @@ class DialogTextTest(SceneTest):
 
     def test_invisible_characters_are_spelled_out(self):
         self.assertEqual(ui.display("a\u202eb\u200bc\td"), "a\\u202eb\\u200bc    d")
+
+    def test_look_alike_letters_are_spelled_out(self):
+        self.assertEqual(ui.display("p\u0430ss = 'caf\u00e9'"), "p\\u0430ss = 'caf\u00e9'")

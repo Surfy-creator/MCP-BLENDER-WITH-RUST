@@ -110,10 +110,28 @@ def decorator_kwargs(deco, env):
                 }
             ]
         else:
-            out[kw.arg] = eval(
-                compile(ast.Expression(v), "<kw>", "eval"), {"__builtins__": {}}, env
-            )
+            out[kw.arg] = value(v, env)
     return out
+
+
+def value(node, env):
+    """A decorator argument built from literals and known constants; anything else is refused
+    (nothing of the measured source is evaluated)."""
+    if isinstance(node, ast.Constant):
+        return node.value
+    if isinstance(node, ast.Name) and node.id in env:
+        return env[node.id]
+    if isinstance(node, ast.List):
+        return [value(e, env) for e in node.elts]
+    if isinstance(node, ast.Dict):
+        out = {}
+        for k, v in zip(node.keys, node.values):
+            if k is None:  # {**OTHER}
+                out.update(value(v, env))
+            else:
+                out[value(k, env)] = value(v, env)
+        return out
+    raise ValueError(f"cannot measure decorator argument {ast.unparse(node)}")
 
 
 def tools(server, env):

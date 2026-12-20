@@ -6,6 +6,7 @@ Headless (`blender --background`): `serve_blocking()`, because timers never run 
 
 import os
 
+from .paths import bmcp_home
 from .server import Server
 
 _server = None
@@ -14,12 +15,7 @@ STOP_GRACE = 5.0  # seconds a headless Blender gets to finish its call once bmcp
 
 def session_dir():
     """Mirror of src/session.rs::dir()."""
-    home = os.environ.get("BMCP_HOME")
-    if not home and os.environ.get("LOCALAPPDATA"):
-        home = os.path.join(os.environ["LOCALAPPDATA"], "bmcp")
-    if not home:
-        home = os.path.join(os.path.expanduser("~"), ".local", "state", "bmcp")
-    return os.path.join(home, "sessions")
+    return os.path.join(bmcp_home(), "sessions")
 
 
 def _execute(op, args):
@@ -72,6 +68,9 @@ def unregister():
 
 
 def serve_blocking():
+    from . import pyexec
+
+    pyexec.keep_log_out_of_saves()
     _start()
     if os.environ.get("BMCP_WATCH_STDIN") == "1":  # set by `bmcp headless`, which holds the pipe
         import sys
