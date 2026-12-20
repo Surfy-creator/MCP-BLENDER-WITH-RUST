@@ -299,3 +299,82 @@ fn register_is_inert_in_background() {
     );
     assert!(session::list(&home.sessions()).is_empty());
 }
+
+#[test]
+#[ignore = "needs BLENDER_EXE"]
+fn addon_ops_inside_blender() {
+    let out = Command::new(blender_exe())
+        .args([
+            "--background",
+            "--factory-startup",
+            "--python-exit-code",
+            "1",
+        ])
+        .arg("--python")
+        .arg(addon_parent().join("tests_bpy").join("run.py"))
+        .env("BMCP_HOME", std::env::temp_dir().join("bmcp-it-bpy"))
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    eprintln!(
+        "{}",
+        err.lines().find(|l| l.starts_with("Ran ")).unwrap_or("")
+    );
+}
+
+/// T4: the reference scenario from a cold session, help included; bytes of tool I/O (the
+/// `arguments` sent and the text received), image excluded.
+#[test]
+#[ignore = "needs BLENDER_EXE"]
+fn reference_scenario_bytes() {
+    let mut home = Home::new("t4");
+    home.spawn();
+    let steps = [
+        ("help", json!({})),
+        ("help", json!({"op": "add"})),
+        ("help", json!({"op": "mat"})),
+        ("help", json!({"op": "xf"})),
+        ("help", json!({"op": "render"})),
+        (
+            "ops",
+            json!({"ops": [
+            ["add", {"type": "cube", "name": "Box"}],
+            ["add", {"type": "uv_sphere", "name": "Ball", "loc": [2, 0, 1]}],
+            ["add", {"type": "plane", "name": "Floor", "size": 10}],
+            ["mat", {"name": "Red", "color": [0.8, 0.1, 0.1], "on": "Box"}],
+            ["mat", {"name": "Blue", "color": [0.1, 0.2, 0.8], "rough": 0.3, "on": "Ball"}],
+            ["mat", {"name": "Grey", "color": [0.5, 0.5, 0.5], "on": "Floor"}]]}),
+        ),
+        (
+            "ops",
+            json!({"ops": [["xf", {"name": "Ball", "loc": [0, 2, 1]}]]}),
+        ),
+        ("scene", json!({"fields": "loc,mats", "filter": "MESH"})),
+        (
+            "ops",
+            json!({"ops": [["render", {"path": "t4.png", "res": [320, 180],
+            "engine": "BLENDER_WORKBENCH"}]]}),
+        ),
+    ];
+    let requests: Vec<Value> = steps
+        .iter()
+        .enumerate()
+        .map(|(i, (name, args))| {
+            json!({"jsonrpc":"2.0","id":i,"method":"tools/call",
+                "params":{"name":name,"arguments":args}})
+        })
+        .collect();
+    let replies = mcp_session(&home, &requests);
+    let mut total = 0;
+    for ((name, args), reply) in steps.iter().zip(&replies) {
+        let text = reply["result"]["content"][0]["text"].as_str().unwrap_or("");
+        assert_ne!(reply["result"]["isError"], true, "{name}: {text}");
+        let bytes = args.to_string().len() + text.len();
+        eprintln!("{name}: {bytes} bytes\n{text}");
+        total += bytes;
+    }
+    eprintln!("T4 total tool I/O: {total} bytes");
+    assert!(home.dir.join("work").join("t4.png").is_file());
+    assert!(total <= 3000, "T4 {total} bytes");
+}

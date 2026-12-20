@@ -28,9 +28,13 @@ def one_line(text):
     return flat.encode()[:MAX_ERROR].decode(errors="ignore")
 
 
+class BatchError(Exception):
+    """A failed ops batch: its message already names the op and the cause."""
+
+
 def short_error(e):
     msg = e.args[0] if len(e.args) == 1 and isinstance(e.args[0], str) else str(e)
-    if type(e).__name__ == "BatchError":
+    if isinstance(e, BatchError):
         return one_line(msg)  # already names the op and the cause
     return one_line(f"{type(e).__name__}: {msg}")
 

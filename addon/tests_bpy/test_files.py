@@ -1,0 +1,267 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""File ops and look: confinement, round trips, outside references, File Output, restored settings."""
+
+import base64
+import json
+import os
+import tempfile
+
+import bpy
+from helpers import SceneTest, batch, call
+
+
+class FilesTest(SceneTest):
+    def setUp(self):
+        super().setUp()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        top = os.path.realpath(tmp.name)
+        self.home, self.outside = os.path.join(top, "home"), os.path.join(top, "outside")
+        os.makedirs(self.outside)
+        for key, value in (("BMCP_HOME", self.home), ("BMCP_WORK", None)):
+            old = os.environ.pop(key, None)
+            self.addCleanup(lambda k=key, o=old: os.environ.__setitem__(k, o) if o
+                            else os.environ.pop(k, None))
+            if value:
+                os.environ[key] = value
+        self.work = os.path.join(self.home, "work")
+        bpy.context.scene.render.engine = "BLENDER_WORKBENCH"
+
+    def secret_png(self, name="secret.png"):
+        img = bpy.data.images.new("tmp-secret", 4, 4)
+        path = os.path.join(self.outside, name)
+        img.save(filepath=path)
+        bpy.data.images.remove(img)
+        return path
+
+    def refused(self, *items):
+        with self.assertRaises(Exception) as cm:
+            batch(*items)
+        return str(cm.exception)
+
+    def test_save_is_confined(self):
+        out = batch(["save", {"path": "a.blend", "copy": True}])
+        self.assertTrue(os.path.isfile(os.path.join(self.work, "a.blend")), out)
+        self.assertIn("outside", self.refused(["save", {"path": "../x.blend", "copy": True}]))
+        self.refused(["save", {"path": os.path.join(self.outside, "x.blend"), "copy": True}])
+        self.refused(["save", {"path": "a.txt", "copy": True}])
+        self.assertFalse(os.listdir(self.outside))
+
+    def test_export_import_round_trip(self):
+        for ext in (".glb", ".gltf", ".fbx", ".obj", ".stl"):
+            batch(["export", {"path": "cube" + ext, "names": ["Cube"]}])
+            self.assertTrue(os.path.isfile(os.path.join(self.work, "cube" + ext)), ext)
+            before = len(bpy.data.objects)
+            out = batch(["import", {"path": "cube" + ext}])
+            self.assertGreater(len(bpy.data.objects), before, f"{ext}: {out}")
+        self.refused(["export", {"path": "cube.dae"}])
+        self.refused(["export", {"path": "cube.glb", "names": ["Nope"]}])
+        self.refused(["export", {"path": os.path.join(self.outside, "c.glb")}])
+        self.assertFalse(os.listdir(self.outside))
+        self.refused(["import", {"path": "missing.glb"}])
+        self.refused(["import", {"path": self.secret_png()}])
+
+    def test_gltf_uri_outside_is_unlinked(self):
+        secret = self.secret_png()
+        batch(["export", {"path": "m.gltf", "names": ["Cube"]}])
+        gltf_path = os.path.join(self.work, "m.gltf")
+        with open(gltf_path) as f:
+            doc = json.load(f)
+        doc["images"] = [{"uri": secret.replace("\\", "/")}]
+        doc["textures"] = [{"source": 0}]
+        doc["materials"] = [{"name": "M", "pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}]
+        doc["meshes"][0]["primitives"][0]["material"] = 0
+        with open(gltf_path, "w") as f:
+            json.dump(doc, f)
+        out = batch(["import", {"path": "m.gltf"}])
+        self.assertIn("1 outside files unlinked", out)
+        self.assertFalse(any(os.path.basename(i.filepath) == "secret.png" for i in bpy.data.images))
+
+    def test_obj_mtl_map_outside_is_unlinked(self):
+        secret = self.secret_png()
+        os.makedirs(self.work, exist_ok=True)
+        with open(os.path.join(self.work, "t.mtl"), "w") as f:
+            f.write(f"newmtl M\nmap_Kd {secret}\n")
+        with open(os.path.join(self.work, "t.obj"), "w") as f:
+            f.write("mtllib t.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nvt 0 0\nvt 1 0\nvt 0 1\n"
+                    "usemtl M\nf 1/1 2/2 3/3\n")
+        out = batch(["import", {"path": "t.obj"}])
+        self.assertIn("1 outside files unlinked", out)
+
+    def test_user_images_survive_an_import(self):
+        mine = bpy.data.images.load(self.secret_png("mine.png"))
+        batch(["export", {"path": "c.glb", "names": ["Cube"]}], ["import", {"path": "c.glb"}])
+        self.assertIn(mine, list(bpy.data.images))
+
+    def test_open_unlinks_outside_references(self):
+        bpy.data.images.load(self.secret_png()).use_fake_user = True
+        batch(["save", {"path": "ref.blend", "copy": True}])
+        out = batch(["open", {"path": "ref.blend"}])
+        self.assertIn("outside files unlinked", out)
+        self.assertFalse(any(os.path.basename(i.filepath) == "secret.png" for i in bpy.data.images))
+        self.refused(["open", {"path": os.path.join(self.outside, "x.blend")}])
+
+    def test_open_drops_nodes_and_modifiers_with_outside_files(self):
+        cube = bpy.data.objects["Cube"]
+        cube.modifiers.new("cache", "MESH_CACHE").filepath = os.path.join(self.outside, "x.pc2")
+        cube.modifiers.new("keep", "BEVEL")
+        mat = cube.data.materials[0]
+        mat.use_nodes = True
+        light = bpy.data.objects["Light"].data
+        light.use_nodes = True
+        ies = light.node_tree.nodes.new("ShaderNodeTexIES")
+        ies.mode, ies.filepath = "EXTERNAL", os.path.join(self.outside, "l.ies")
+        batch(["save", {"path": "f.blend", "copy": True}])
+        out = batch(["open", {"path": "f.blend"}])
+        self.assertIn("2 outside files unlinked", out)
+        cube = bpy.data.objects["Cube"]
+        self.assertEqual([m.name for m in cube.modifiers], ["keep"])
+        nodes = bpy.data.objects["Light"].data.node_tree.nodes
+        self.assertFalse([n for n in nodes if n.bl_idname == "ShaderNodeTexIES"])
+
+    def test_render_writes_inside_and_restores_settings(self):
+        r = bpy.context.scene.render
+        before = (r.filepath, r.resolution_x, r.resolution_y, r.image_settings.file_format)
+        out = batch(["render", {"path": "r.png", "res": [64, 48]}])
+        self.assertTrue(os.path.isfile(os.path.join(self.work, "r.png")), out)
+        self.assertIn("64x48", out)
+        self.assertEqual(before, (r.filepath, r.resolution_x, r.resolution_y,
+                                  r.image_settings.file_format))
+        self.refused(["render", {"path": "r.exr"}])
+        self.refused(["render", {"path": "r.png", "res": [1, 1]}])
+
+    def test_file_output_outside_blocks_render(self):
+        scene = bpy.context.scene
+        tree = bpy.data.node_groups.new("comp", "CompositorNodeTree")
+        scene.compositing_node_group = tree
+        node = tree.nodes.new("CompositorNodeOutputFile")
+        attr = "directory" if hasattr(node, "directory") else "base_path"
+        setattr(node, attr, self.outside)
+        self.assertIn("File Output", self.refused(["render", {"path": "r.png", "res": [32, 32]}]))
+        self.assertFalse(os.listdir(self.outside))
+
+    def test_file_output_name_cannot_climb_out(self):
+        tree = bpy.data.node_groups.new("comp", "CompositorNodeTree")
+        bpy.context.scene.compositing_node_group = tree
+        node = tree.nodes.new("CompositorNodeOutputFile")
+        node.directory, node.file_name = self.work, os.path.join("..", "..", "outside", "fo")
+        self.assertIn("File Output", self.refused(["render", {"path": "r.png", "res": [32, 32]}]))
+        self.assertFalse(os.listdir(self.outside))
+
+    def test_templates_refused_in_requests_only(self):
+        tree = bpy.data.node_groups.new("comp", "CompositorNodeTree")
+        bpy.context.scene.compositing_node_group = tree
+        node = tree.nodes.new("CompositorNodeOutputFile")  # file name defaults to a template
+        node.directory = self.work
+        batch(["render", {"path": "ok.png", "res": [16, 16]}])
+        self.assertIn("'{'", self.refused(["render", {"path": "t{camera}.png", "res": [16, 16]}]))
+        node.directory = os.path.join(self.work, "{camera_name}")
+        self.assertIn("File Output", self.refused(["render", {"path": "ok.png", "res": [16, 16]}]))
+        bpy.data.node_groups.remove(tree)
+        batch(["export", {"path": "m{1}.obj", "names": ["Cube"]}],
+              ["import", {"path": "m{1}.obj"}])
+        os.makedirs(self.work, exist_ok=True)
+        img = bpy.data.images.new("tex", 4, 4)
+        img.save(filepath=os.path.join(self.work, "tex{1}.png"))
+        img.use_fake_user = True
+        batch(["save", {"path": "t.blend", "copy": True}])
+        self.assertNotIn("unlinked", batch(["open", {"path": "t.blend"}]))
+        self.assertIn("tex", bpy.data.images)
+
+    def test_render_and_save_answers(self):
+        self.assertIn("res must be", self.refused(["render", {"path": "r.png", "res": [10, 20, 30]}]))
+        self.assertEqual(batch(["save", {"path": "s.blend", "copy": True}]), "0 save: s.blend")
+
+    def test_gltf_export_keeps_textures_inside(self):
+        mat = bpy.data.objects["Cube"].data.materials[0]
+        mat.use_nodes = True
+        tex = mat.node_tree.nodes.new("ShaderNodeTexImage")
+        tex.image = bpy.data.images.new("t", 4, 4)
+        mat.node_tree.links.new(tex.outputs[0], mat.node_tree.nodes["Principled BSDF"].inputs[0])
+        evil = os.path.join("..", "..", "outside", "rel")
+        for name in (evil, os.path.join(self.outside, "abs")):
+            tex.image.name = name
+            given = tex.image.name
+            batch(["export", {"path": "t.gltf", "names": ["Cube"]}])
+            self.assertEqual(tex.image.name, given)  # restored after the export
+        self.assertFalse(os.listdir(self.outside))
+        self.assertTrue([f for f in os.listdir(self.work) if f.endswith(".png")])
+
+    def test_open_drops_nested_caches_import_nodes_and_osl(self):
+        cube = bpy.data.objects["Cube"]
+        fluid = cube.modifiers.new("fluid", "FLUID")
+        fluid.fluid_type = "DOMAIN"
+        fluid.domain_settings.cache_directory = self.outside
+        group = bpy.data.node_groups.new("gn", "GeometryNodeTree")
+        stl = group.nodes.new("GeometryNodeImportSTL")
+        stl.inputs["Path"].default_value = os.path.join(self.outside, "s.stl")
+        linked = group.nodes.new("GeometryNodeImportOBJ")
+        group.links.new(group.nodes.new("FunctionNodeInputString").outputs[0], linked.inputs["Path"])
+        group.use_fake_user = True
+        if hasattr(bpy.context.scene, "cycles"):
+            bpy.context.scene.cycles.shading_system = True
+        batch(["save", {"path": "n.blend", "copy": True}])
+        out = batch(["open", {"path": "n.blend"}])
+        self.assertIn("outside files unlinked", out)
+        self.assertFalse(bpy.data.objects["Cube"].modifiers)
+        kinds = {n.bl_idname for n in bpy.data.node_groups["gn"].nodes}
+        self.assertFalse(kinds & {"GeometryNodeImportSTL", "GeometryNodeImportOBJ"})
+        if hasattr(bpy.context.scene, "cycles"):
+            self.assertFalse(bpy.context.scene.cycles.shading_system)
+
+    def test_open_removes_meta_strips_and_still_scrubs_nodes(self):
+        ed = bpy.context.scene.sequence_editor_create()
+        meta = ed.strips.new_meta("meta", 2, 1)
+        meta.strips.new_image("inner", self.secret_png(), 1, 1)
+        group = bpy.data.node_groups.new("gn", "GeometryNodeTree")
+        group.nodes.new("GeometryNodeImportSTL").inputs["Path"].default_value = os.path.join(
+            self.outside, "s.stl")
+        group.use_fake_user = True
+        batch(["save", {"path": "m.blend", "copy": True}])
+        out = batch(["open", {"path": "m.blend"}])
+        self.assertIn("outside files unlinked", out)
+        self.assertFalse(list(bpy.context.scene.sequence_editor.strips_all))
+        self.assertFalse(bpy.data.node_groups["gn"].nodes)
+
+    def test_open_checks_linked_blocks_against_their_library(self):
+        img = bpy.data.images.load(self.secret_png())
+        mat = bpy.data.materials.new("LibMat")
+        mat.use_nodes = True
+        mat.node_tree.nodes.new("ShaderNodeTexImage").image = img
+        os.makedirs(self.work, exist_ok=True)
+        lib = os.path.join(self.work, "lib.blend")
+        bpy.data.libraries.write(lib, {mat}, path_remap="RELATIVE_ALL")
+        bpy.data.materials.remove(mat)
+        bpy.data.images.remove(img)
+        with bpy.data.libraries.load(lib, link=True) as (_, dst):
+            dst.materials = ["LibMat"]
+        bpy.data.objects["Cube"].data.materials[0] = dst.materials[0]
+        batch(["save", {"path": "main.blend", "copy": True}])
+        batch(["open", {"path": "main.blend"}])
+        self.assertFalse([i for i in bpy.data.images if i.library])
+
+    def test_open_fails_closed_when_cleanup_fails(self):
+        from bmcp import files
+
+        batch(["save", {"path": "c.blend", "copy": True}])
+        real = files.scrub_external
+        files.scrub_external = lambda *a: 1 / 0
+        self.addCleanup(setattr, files, "scrub_external", real)
+        self.assertIn("closed again", self.refused(["open", {"path": "c.blend"}]))
+        self.assertEqual(bpy.data.filepath, "")
+        self.assertFalse(bpy.data.objects)
+
+    def test_look_headless(self):
+        r = bpy.context.scene.render
+        before = (r.engine, r.resolution_x, r.use_compositing)
+        text = call("look", max=128)
+        path = text.split(" ")[0]
+        self.assertTrue(path.startswith(os.path.join(self.home, "tmp")), text)
+        self.assertTrue(os.path.isfile(path))
+        self.assertIn("128x72", text)
+        self.assertEqual(before, (r.engine, r.resolution_x, r.use_compositing))
+        inline = call("look", max=64, inline=True)
+        self.assertTrue(base64.b64decode(inline["image"]).startswith(b"\xff\xd8"))
+        self.assertEqual(inline["mime"], "image/jpeg")
+        with self.assertRaises(ValueError):
+            call("look", max=5000)

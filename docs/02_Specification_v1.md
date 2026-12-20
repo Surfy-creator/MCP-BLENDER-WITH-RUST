@@ -21,7 +21,9 @@ Protects against: other OS users, web pages (DNS rebinding / cross-protocol), an
 the session key, prompt-injected requests reaching Python while `py` is off, path escapes, and
 network exfiltration through the tool. Does **not** protect against processes already running as
 the same user (they can read the key file) nor against code the user allows with `py` on: "on"
-means the code runs with the user's rights — there is no sandbox and no blocklist.
+means the code runs with the user's rights — there is no sandbox and no blocklist. Requests can
+make Blender slow or exhaust memory with heavy geometry (caps cover the known worst settings
+only); they cannot read, write or execute outside the rules below.
 
 ## Direction (brainstorm outcome)
 
@@ -53,7 +55,7 @@ client, runs typed operations on the main thread, and holds the gated Python exe
 | Limits | Every list has `limit` (default 50) and a truncation line that says how to narrow. |
 | Delta reads | Scene revision counter; `scene {since:N}` returns only what changed. |
 | Images | `look` writes a file and returns its path by default; inline JPEG only on request, ≤ 512 px default. |
-| Errors | One line, actionable, ≤ 200 bytes. |
+| Errors | One line, actionable, ≤ 200 bytes — a failed batch included: `op N: cause; N done, rest not run` (the ops before it stay applied). |
 | Instructions | Server instructions ≤ 400 bytes. |
 | Compat profile | `--compat` adds the community/official names (`execute_blender_code`, `get_scene_info`, `get_objects_summary`, `get_viewport_screenshot`, `render_*_to_path`) for skills that call them; off by default. |
 
@@ -74,8 +76,34 @@ client, runs typed operations on the main thread, and holds the gated Python exe
   (Blender shows a confirm dialog per call, GUI only) / `on`. Every call logged (time, size,
   SHA-256, first line) in a Blender text block and stderr. The panel shows the mode at all times.
 - **Paths**: every file read/write (open, save, import, export, render, look) is canonicalised and
-  must sit under an allowed root (the current .blend folder, a configured work folder, the bmcp
-  temp folder); rejects `..` escapes, symlink/junction escapes, UNC and device paths.
+  must sit under an allowed root (the current .blend folder, the work folder `BMCP_WORK` or
+  `<bmcp home>/work`, bmcp's own `<bmcp home>/tmp`); roots come from Blender's side only, never
+  from a request. Rejects `..` escapes, symlink/junction escapes, UNC and device paths,
+  drive-relative paths and NTFS streams; the resolved path is the one handed to Blender.
+- **Indirect files**: a file bmcp loads can point elsewhere (glTF `uri`, `.mtl` maps, images,
+  libraries and strips of a `.blend`). Right after `open`/`import`, the datablocks it created whose
+  source sits outside the roots are removed — packed copies included, since an importer may pack
+  what it read — and the result says how many; after `open`, nodes and modifiers that read or
+  write an outside file are removed too — their nested settings included (IES, OSL script, mesh
+  cache, ocean, fluid/cloth/particle caches, geometry-nodes Import nodes, whose path may not come
+  from a link) — rigid-body caches stop reading from outside, and OSL is switched off. Exporters
+  write textures by image name: names are made plain file names during an export. Linked blocks
+  are checked against their own library's folder; a strip inside a meta strip takes the whole meta
+  with it. If the cleanup fails, the file is closed again (empty scene) and `open` reports an
+  error. Request paths may not contain `{` `}` (Blender's output templates). Files the user opens in
+  Blender are not touched. Limit: Blender reads a `.blend`'s linked libraries while opening it,
+  before bmcp can act (their data is removed right after, but the files — network paths
+  included — were reached): open only `.blend` files you trust.
+  `.blend` files open with scripts disabled. `render` refuses while a File Output node writes
+  outside the roots (its folder joined with its file name); `look` renders with compositing and sequencer off. Both restore every render
+  setting they change.
+- **`prop`** (set an RNA property by path) cannot reach around `py` or the roots: pointer and
+  collection properties, file/dir subtypes, string names like path/dir/file/expression/script/text,
+  datablock names, the OSL switch, and anything under drivers, animation data, libraries or text
+  blocks (also when reached through a pointer) are refused. `mod set` applies the same guard; both
+  cap the settings known to freeze or crash Blender (subdivision levels, array count, remesh
+  voxel size and depth, ocean resolution, particle counts, render samples). This is not a
+  resource sandbox: many settings within their caps can still make a heavy scene.
 - **No egress**: neither the add-on nor the server contains HTTP/URL code (gate grep).
 - `bpy` touched on the main thread only.
 
