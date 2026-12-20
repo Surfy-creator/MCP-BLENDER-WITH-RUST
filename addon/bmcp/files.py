@@ -11,8 +11,11 @@ import base64
 import json
 import os
 import re
+import shutil
 import struct
-from contextlib import contextmanager
+import tempfile
+import time
+from contextlib import contextmanager, nullcontext
 
 import bpy
 
@@ -267,6 +270,136 @@ def _check_gltf_uris(p):
         confine(os.path.join(os.path.dirname(p), _uri_to_path(uri)))
 
 
+# Blender's OBJ reader (io/wavefront_obj/importer/obj_import_file_reader.cc, 5.3.1) opens every
+# `mtllib` material file, and the .mtl named like the OBJ, while it imports, before anything can be
+# scrubbed, and its path rules are not Python's (on Windows only "\\" separates folders). So it
+# never sees the user's `mtllib` lines: it imports a copy that names only the material files bmcp
+# found and checked itself, written in a form both read alike. Line cutting mirrors the reader:
+# lines end on \n only; a backslash then bytes <= 0x20 up to a \n continues the line; any byte
+# <= 0x20 is white space; `mtllib` takes the rest of the line trimmed of " \t\r\n".
+_CONTINUATION = re.compile(rb"\\[\x00-\x09\x0b-\x20]*\Z")
+_PATH_MAX = 1024  # Blender's FILE_MAX
+# \\host\share, //host, \\.\device; on Windows also \??\UNC\host ("?" is never in a file name
+# there). A drive letter mapped to a share is not detected.
+_NETWORK = re.compile(rb"[\\/]{2}|\?" if os.name == "nt" else rb"//")
+_NOISE = re.compile(rb"[\x00-\x20\"']")  # quotes and white space, dropped before that search
+_WHITE = bytes(range(33))  # every byte Blender's reader counts as white space
+_SEPARATORS = "\\/" if os.name == "nt" else "/"
+# .mtl lines Blender loads an image from (map_*, refl, bump: obj_import_file_reader.cc), and more.
+_TEXTURE_KEYS = (b"map_", b"bump", b"refl", b"disp", b"decal", b"norm")
+
+
+def _obj_lines(data):
+    parts = data.split(b"\n")
+    line = b""
+    for i, part in enumerate(parts):
+        cont = _CONTINUATION.search(part) if i < len(parts) - 1 else None
+        if cont:
+            line += part[: cont.start()] + b" "
+            continue
+        yield line + part
+        line = b""
+
+
+def _mtllib_name(line):
+    """The material library a logical line names, or None when it is not an `mtllib` line."""
+    line = line.lstrip(_WHITE)
+    if not (len(line) >= 7 and line[:6] == b"mtllib" and line[6] <= 0x20):
+        return None
+    name = line[7:].strip(b" \t\r\n")
+    if len(name) > 2 and name[:1] == name[-1:] == b'"':
+        name = name[1:-1]
+    return name.split(b"\0", 1)[0]
+
+
+def _material_file(folder, raw):
+    """The checked real path of the material file `raw` names from `folder`, or None when there
+    is no such file (the importer would skip it). Refuses one outside the allowed folders, one
+    with more than one hard link, and one whose texture lines name a network or device path."""
+    try:
+        name = raw.decode("utf-8").strip()
+    except UnicodeDecodeError:
+        return None
+    name = name.lstrip(_SEPARATORS)  # Blender joins "/x.mtl" to the OBJ's folder as "x.mtl"
+    if not name or os.path.isabs(name) or os.path.splitdrive(name)[0]:
+        return None  # Blender joins even a drive path to the OBJ's folder: nothing found
+    path = os.path.normpath(os.path.join(folder, name))
+    if not os.path.isfile(path):
+        return None
+    real = confine(path, must_exist=True)
+    if os.stat(real).st_nlink > 1:
+        raise ValueError(f"refused: {_short(real)} has several hard links")
+    with open(real, "rb") as f:
+        for line in f.read().split(b"\n"):
+            line = line.lstrip(_WHITE)
+            if line.startswith(_TEXTURE_KEYS) and _NETWORK.search(_NOISE.sub(b"", line)):
+                raise ValueError(f"refused: {_short(real)} names a network or device path")
+    return real
+
+
+def _library_line(real, folder):
+    """`mtllib <path of real from folder>`, in a form Blender's reader and Python resolve alike."""
+    rel = os.path.relpath(real, folder)
+    raw = rel.encode("utf-8")
+    plain = all(c > 0x20 for c in (raw[0], raw[-1])) and b'"' not in raw and b"\0" not in raw
+    if not plain or (os.name == "nt" and b"/" in raw):
+        raise ValueError(f"refused: unusual material file name {_short(real)}")
+    if len(os.path.join(folder, rel).encode()) >= _PATH_MAX:
+        raise ValueError(f"refused: material file path too long {_short(real)}")
+    return b"mtllib " + raw
+
+
+def _copy_home(mtls, folder):
+    """Where the copy goes: bmcp's temp folder, else the OBJ's own folder when the material files
+    are on another drive (a relative path cannot cross drives)."""
+    for home in (paths.ensure_dir(paths.temp_dir()), folder):
+        drive = os.path.splitdrive(home)[0].lower()
+        if all(os.path.splitdrive(m)[0].lower() == drive for m in mtls):
+            return home
+    raise ValueError("refused: material files on a drive other than the OBJ's and bmcp's temp")
+
+
+def _sweep_copies(home):
+    """Removes copies left by an import that was killed or whose copy was locked (an hour old)."""
+    for entry in os.scandir(home):
+        old = entry.stat(follow_symlinks=False).st_mtime < time.time() - 3600
+        if entry.name.startswith(".bmcp-obj-") and entry.is_dir(follow_symlinks=False) and old:
+            shutil.rmtree(entry.path, ignore_errors=True)
+
+
+@contextmanager
+def _vetted_obj(p):
+    """A copy of the OBJ at `p` whose only material libraries are checked files (see above)."""
+    with open(p, "rb") as f:
+        data = f.read()
+    folder = os.path.dirname(p)
+    lines, names = [], []
+    for line in _obj_lines(data):
+        name = _mtllib_name(line)
+        (lines if name is None else names).append(line if name is None else name)
+    names.append(os.path.basename(os.path.splitext(p)[0] + ".mtl").encode())
+    mtls = []
+    for raw in names:
+        real = _material_file(folder, raw)
+        if real and real not in mtls:
+            mtls.append(real)
+    home = _copy_home(mtls, folder)
+    _sweep_copies(home)
+    tmp = tempfile.mkdtemp(prefix=".bmcp-obj-", dir=home)
+    try:
+        copy = os.path.join(tmp, os.path.basename(p))
+        body = b"\n".join([_library_line(m, tmp) for m in mtls] + lines)
+        if sorted(filter(None, map(_mtllib_name, _obj_lines(body)))) != sorted(
+            _library_line(m, tmp)[7:] for m in mtls
+        ):
+            raise ValueError("refused: the OBJ's lines could not be rewritten safely")
+        with open(copy, "wb") as f:
+            f.write(body)
+        yield copy
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def _uri_to_path(uri):
     """Blender's io_scene_gltf2 uri_to_path: backslashes as slashes, percent-decoded, normpath."""
     raw = uri.replace("\\", "/").encode()
@@ -301,8 +434,11 @@ def import_(args):
     if p.lower().endswith((".gltf", ".glb")):
         _check_gltf_uris(p)
     before, blocks = set(bpy.data.objects), external_blocks()
-    with bpy.context.temp_override(**gui_override()):
-        _blender_op(IMPORTERS[os.path.splitext(p)[1].lower()], p)
+    with (
+        _vetted_obj(p) if p.lower().endswith(".obj") else nullcontext(p) as source,
+        bpy.context.temp_override(**gui_override()),
+    ):
+        _blender_op(IMPORTERS[os.path.splitext(p)[1].lower()], source)
     new = sorted(o.name for o in set(bpy.data.objects) - before)
     names = ",".join(new[:8]) + (f",… +{len(new) - 8}" if len(new) > 8 else "")
     return _scrubbed(f"{len(new)} objects: {names}", scrub_external(blocks))

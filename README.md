@@ -30,7 +30,7 @@ output in total. Operations go in batches (`ops`), the details of each op are fe
 |---|---|
 | Arbitrary code from any local process (unauthenticated socket) | Loopback only, ephemeral port, mutual HMAC handshake bound to both nonces and roles; length-prefixed, capped frames; nothing runs before both sides prove the session key |
 | Code execution through a tool | `py` is **off by default**; off / ask / on is set only in Blender's add-on preferences, never over the socket; every call, refused ones included, is logged before it runs |
-| File read/write anywhere (path traversal, linked files) | Every path is resolved (symlinks, junctions) and confined to allowed folders; UNC, device and drive-relative paths refused; a glTF's buffers and images must sit in allowed folders too; other external references of loaded files are stripped (an OBJ's material file is still read first: see the dossier) |
+| File read/write anywhere (path traversal, linked files) | Every path is resolved (symlinks, junctions) and confined to allowed folders; UNC, device and drive-relative paths refused; a glTF's buffers and images and an OBJ's material files must sit in allowed folders too, and material files may not name network paths (`\\host`, `//host`; a drive letter mapped to a share is not detected) (an OBJ is imported from a copy that names only checked material files); other external references of loaded files are stripped after loading (an FBX's textures, and local textures an OBJ's material files name, are opened first) |
 | Network exposure, telemetry, downloads | No HTTP, URL or telemetry code in bmcp or the extension (checked by the gate) |
 
 The threat model is in [docs/02](docs/02_Specification_v1.md).
@@ -96,6 +96,8 @@ CI runs it on Linux and Windows, without the steps that need Blender. Layout and
 
 ## Licenses
 
-The Rust code is MIT OR Apache-2.0. The Blender extension (`addon/`, also embedded in the
-binary for `bmcp install`) is GPL-3.0-or-later, as Blender requires of extensions. bmcp is a
+The Rust code is MIT OR Apache-2.0 ([LICENSE-MIT](LICENSE-MIT),
+[LICENSE-APACHE](LICENSE-APACHE)). The Blender extension (`addon/`, also embedded in the binary
+for `bmcp install`) is GPL-3.0-or-later ([addon/bmcp/LICENSE](addon/bmcp/LICENSE)), as Blender
+requires of extensions; the text ships inside the extension and inside the binary. bmcp is a
 clean-room implementation: no code comes from the community blender-mcp (GPL-3.0).

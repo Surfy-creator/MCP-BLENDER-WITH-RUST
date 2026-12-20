@@ -5,8 +5,10 @@ import base64
 import json
 import os
 import tempfile
+import time
 
 import bpy
+from bmcp import files
 from bmcp.server import BatchError
 from helpers import SceneTest, batch, call
 
@@ -361,3 +363,169 @@ class FilesTest(SceneTest):
         self.gltf("emb.gltf", "data:application/octet-stream;base64," + "A" * 48)
         self.assertIn("1 objects: Leak", str(batch(["import", {"path": "emb.gltf"}])))
 
+    def obj(self, mtllib, raw=None):
+        os.makedirs(self.work, exist_ok=True)
+        body = raw if raw is not None else f"mtllib {mtllib}\n".encode()
+        with open(os.path.join(self.work, "o.obj"), "wb") as f:
+            f.write(b"v 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl M\nf 1 2 3\n" + body)  # body ends the file
+
+    def red(self):
+        mat = bpy.data.materials.get("M")
+        return mat and round(mat.node_tree.nodes["Principled BSDF"].inputs[0].default_value[0], 2)
+
+    def test_obj_mtllib_inside_is_read(self):
+        os.makedirs(self.work, exist_ok=True)
+        with open(os.path.join(self.work, "m.mtl"), "w") as f:
+            f.write("newmtl M\nKd 0.11 0.22 0.33\n")
+        for name in ("m.mtl", '"m.mtl"', "sub/../m.mtl"):
+            self.obj(name)
+            batch(["import", {"path": "o.obj"}])
+            self.assertAlmostEqual(self.red(), 0.11, places=2, msg=name)  # the importer reads it
+            bpy.data.materials.remove(bpy.data.materials["M"])
+
+    def test_obj_mtllib_outside_is_never_read(self):
+        with open(os.path.join(self.outside, "secret.mtl"), "w") as f:
+            f.write("newmtl M\nKd 0.11 0.22 0.33\n")
+        up = b"../../outside/secret.mtl"
+        win = b"..\\..\\outside\\secret.mtl"
+        # Forms Blender's reader resolves to that file: plain, backslashes, quoted, a control byte
+        # before the keyword, continuations with spaces or CRs, NUL, no final newline; then
+        # mixed separators, which Blender on Windows and Python resolve differently.
+        refused = (
+            b"mtllib " + up + b"\n",
+            b"mtllib " + win + b"\n",
+            b'mtllib "' + up + b'"\n',
+            b"\x01mtllib " + up + b"\n",
+            b"\tmtllib\x01" + up + b"\n",
+            b"mtllib \\\r\r\n" + up + b"\n",
+            b"mtllib \\ \n" + up + b"\n",
+            b"mtllib " + up + b"\x00ignored\n",
+            b"mtllib " + up,
+        )
+        # Blender on Windows reads this one from outside; Python resolves it to home/outside.
+        mixed = (b"mtllib x/y\\..\\..\\..\\outside\\secret.mtl\n",)
+        for raw in refused + mixed:
+            self.obj(None, raw)
+            if raw in refused:
+                with self.assertRaises(BatchError, msg=raw):
+                    batch(["import", {"path": "o.obj"}])
+            else:
+                try:  # refused, or dropped: either way never handed to Blender's reader
+                    batch(["import", {"path": "o.obj"}])
+                except BatchError:
+                    pass
+            self.assertNotEqual(self.red(), 0.11, raw)
+            for m in list(bpy.data.materials):
+                bpy.data.materials.remove(m)
+
+    def test_obj_mtl_hard_linked_from_outside_is_refused(self):
+        secret = os.path.join(self.outside, "secret.mtl")
+        with open(secret, "w") as f:
+            f.write("newmtl M\nKd 0.11 0.22 0.33\n")
+        self.obj("m.mtl")
+        os.link(secret, os.path.join(self.work, "m.mtl"))
+        with self.assertRaises(BatchError):
+            batch(["import", {"path": "o.obj"}])
+        self.assertIsNone(self.red())
+
+    def test_obj_mtl_naming_a_network_texture_is_refused(self):
+        os.makedirs(self.work, exist_ok=True)
+        for tex in (
+            "\\\\192.0.2.1\\share\\t.png",
+            "//192.0.2.1/share/t.png",
+            "-s 1 1 1 \\\\.\\NUL",
+            '\\"\\192.0.2.1\\share\\t.png',  # a quote between the separators
+            "/ /192.0.2.1/share/t.png",
+            "\\??\\UNC\\192.0.2.1\\share\\t.png",  # NT namespace: no two separators in a row
+        ):
+            with open(os.path.join(self.work, "m.mtl"), "w") as f:
+                f.write(f"newmtl M\nKd 0.11 0.22 0.33\nmap_Kd {tex}\n")
+            self.obj("m.mtl")
+            with self.assertRaises(BatchError, msg=tex):
+                batch(["import", {"path": "o.obj"}])
+
+    def test_obj_mtl_with_inside_texture_imports(self):
+        os.makedirs(self.work, exist_ok=True)
+        img = bpy.data.images.new("t", 4, 4)
+        img.filepath_raw = os.path.join(self.work, "t.png")
+        img.file_format = "PNG"
+        img.save()
+        bpy.data.images.remove(img)
+        with open(os.path.join(self.work, "m.mtl"), "w") as f:
+            # "//" outside a texture line (a comment, a material name) is not a network path.
+            f.write("# made by hand // comment\nnewmtl M//x\nnewmtl M\nKd 0.11 0.22 0.33\n")
+            f.write("map_Kd t.png\n")
+        self.obj("m.mtl")
+        batch(["import", {"path": "o.obj"}])
+        self.assertAlmostEqual(self.red(), 0.11, places=2)
+        loaded = [i for i in bpy.data.images if os.path.basename(i.filepath) == "t.png"]
+        self.assertEqual([tuple(i.size) for i in loaded], [(4, 4)])  # pixels, not a placeholder
+        self.assertFalse(any("bmcp-obj-" in o.name for o in bpy.data.objects))
+        tmp = files.paths.temp_dir()
+        self.assertFalse([n for n in os.listdir(tmp) if n.startswith(".bmcp-obj-")])
+
+    def test_stale_obj_copies_are_swept(self):
+        tmp = files.paths.ensure_dir(files.paths.temp_dir())
+        stale, fresh = os.path.join(tmp, ".bmcp-obj-old"), os.path.join(tmp, ".bmcp-obj-new")
+        for d in (stale, fresh):
+            os.makedirs(d)
+        os.utime(stale, (time.time() - 7200,) * 2)
+        self.obj("none.mtl")
+        batch(["import", {"path": "o.obj"}])
+        self.assertFalse(os.path.exists(stale))
+        self.assertTrue(os.path.exists(fresh))  # may belong to an import still running
+
+    def test_obj_root_relative_mtllib_is_read_from_the_obj_folder(self):
+        os.makedirs(self.work, exist_ok=True)
+        with open(os.path.join(self.work, "m.mtl"), "w") as f:
+            f.write("newmtl M\nKd 0.11 0.22 0.33\n")
+        self.obj("/m.mtl")  # Blender joins it to the OBJ's folder
+        batch(["import", {"path": "o.obj"}])
+        self.assertEqual(self.red(), 0.11)
+
+    def test_obj_copy_goes_next_to_material_files_on_another_drive(self):
+        here = os.path.splitdrive(self.work)[0]
+        if not here:
+            self.skipTest("no drives here")
+        other = "Q:" if here.upper() != "Q:" else "R:"
+        tmp = files.paths.ensure_dir(files.paths.temp_dir())
+        self.assertEqual(files._copy_home([os.path.join(here + "\\", "m.mtl")], "x"), tmp)
+        folder = other + "\\p"
+        self.assertEqual(files._copy_home([other + "\\p\\m.mtl"], folder), folder)
+        with self.assertRaises(ValueError):
+            files._copy_home([other + "\\m.mtl", here + "\\m.mtl"], folder)
+
+    def test_obj_mtllib_that_blender_never_reads_still_imports(self):
+        with open(os.path.join(self.outside, "secret.mtl"), "w") as f:
+            f.write("newmtl M\nKd 0.11 0.22 0.33\n")
+        # Blender joins even an absolute name to the OBJ's folder; a missing file is skipped.
+        for name in (os.path.join(self.outside, "secret.mtl"), "missing.mtl"):
+            self.obj(name)
+            batch(["import", {"path": "o.obj"}])
+            self.assertNotEqual(self.red(), 0.11, name)
+            for m in list(bpy.data.materials):
+                bpy.data.materials.remove(m)
+
+    def test_obj_default_mtl_link_outside_is_refused(self):
+        with open(os.path.join(self.outside, "secret.mtl"), "w") as f:
+            f.write("newmtl M\nKd 0.11 0.22 0.33\n")
+        self.obj(None, b"")
+        link = os.path.join(self.work, "o.mtl")
+        try:
+            os.symlink(os.path.join(self.outside, "secret.mtl"), link)
+        except OSError:
+            self.skipTest("no symlink privilege")
+        with self.assertRaises(BatchError):
+            batch(["import", {"path": "o.obj"}])
+
+    def test_names_with_control_characters_are_refused(self):
+        for op in (
+            ["mat", {"name": "M\nmap_Kd x.png"}],
+            ["add", {"type": "cube", "name": "C\r"}],
+        ):
+            with self.assertRaises(BatchError, msg=op):
+                batch(op)
+        batch(["add", {"type": "cube", "name": "Box"}])
+        with self.assertRaises(BatchError):
+            batch(["prop", {"path": "objects.Box.name", "value": "a\nb"}])
+        self.assertIn("Box", bpy.data.objects)

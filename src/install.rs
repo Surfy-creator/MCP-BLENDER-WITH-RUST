@@ -17,7 +17,8 @@ macro_rules! embed {
 }
 
 /// Every file of `addon/bmcp/` (a test fails when one is missing here).
-const FILES: [(&str, &str); 13] = embed!(
+const FILES: [(&str, &str); 14] = embed!(
+    "LICENSE",
     "__init__.py",
     "blender_manifest.toml",
     "edits.py",
@@ -183,35 +184,133 @@ pub fn install(flag: Option<&Path>) -> Result<(), String> {
     Ok(())
 }
 
+/// `create_dir_all`, private to the user on Unix (the extension's own folders are 0700 too),
+/// including a folder that already existed.
+fn private_dirs(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(path)?;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+    }
+    #[cfg(not(unix))]
+    fs::create_dir_all(path)
+}
+
 /// A new, unguessable temp folder: never one that already exists (in a shared temp folder,
 /// someone else's files would be packaged as the add-on).
 fn fresh_dir() -> Result<PathBuf, String> {
-    let mut nonce = [0u8; 8];
-    getrandom::fill(&mut nonce).map_err(|e| e.to_string())?;
-    let dir = env::temp_dir().join(format!("bmcp-install-{}", u64::from_le_bytes(nonce)));
+    let dir = env::temp_dir().join(format!("bmcp-install-{}", nonce()?));
     fs::create_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     Ok(dir)
 }
 
 /// `<bmcp home>/addon`, holding the embedded add-on as `bmcp/` (for `bmcp headless`): one
 /// folder per user that is reused, so a killed headless leaves nothing behind. A file is
-/// rewritten only when it differs, so a running headless never sees it change under it.
+/// replaced only when it differs, so a running headless never sees it change under it.
 pub fn stage_addon() -> Result<PathBuf, String> {
     let parent = bmcp_home().join("addon");
     write_addon(&parent.join("bmcp"))?;
     Ok(parent)
 }
 
+/// Writes the embedded add-on into `src` and removes anything else there. `src` and its
+/// parent must be real folders, not links (a link would make the cleanup delete, and the
+/// writes land, wherever it points); files are replaced by rename, never written through.
 fn write_addon(src: &Path) -> Result<(), String> {
     let io = |what: &Path, e: std::io::Error| format!("{}: {e}", what.display());
-    fs::create_dir_all(src).map_err(|e| io(src, e))?;
+    let dirs = [src.parent().unwrap_or(src), src];
+    for dir in dirs {
+        refuse_link(dir)?;
+        private_dirs(dir).map_err(|e| io(dir, e))?;
+        refuse_link(dir)?;
+    }
+    // Only the embedded files: anything else (a planted module, stale bytecode, a link) goes.
+    for entry in fs::read_dir(src).map_err(|e| io(src, e))?.flatten() {
+        let name = entry.file_name();
+        if !FILES.iter().any(|(f, _)| name == *f) {
+            let path = entry.path();
+            let kind = entry.file_type().map_err(|e| io(&path, e))?;
+            if is_young_temp(&name, &entry) {
+                continue; // another staging is about to rename it into place
+            }
+            // remove_dir_all never follows links; a link itself is removed, not its target.
+            let gone = if kind.is_symlink() {
+                fs::remove_file(&path).or_else(|_| fs::remove_dir(&path))
+            } else if kind.is_dir() {
+                fs::remove_dir_all(&path)
+            } else {
+                fs::remove_file(&path)
+            };
+            // Another staging running at the same time may have removed it first.
+            if let Err(e) = gone
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(io(&path, e));
+            }
+        }
+    }
     for (name, text) in FILES {
         let path = src.join(name);
-        if fs::read_to_string(&path).ok().as_deref() != Some(text) {
-            fs::write(&path, text).map_err(|e| io(&path, e))?;
+        if is_file_with(&path, text) {
+            continue;
+        }
+        if fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
+            fs::remove_dir_all(&path).map_err(|e| io(&path, e))?;
+        }
+        // A new file under an unguessable name, never one that exists (a planted hard link).
+        let tmp = src.join(format!(".{name}.{}.new", nonce()?));
+        let written = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .and_then(|mut f| std::io::Write::write_all(&mut f, text.as_bytes()));
+        written.map_err(|e| io(&tmp, e))?;
+        if let Err(e) = fs::rename(&tmp, &path) {
+            let _ = fs::remove_file(&tmp);
+            if !is_file_with(&path, text) {
+                return Err(io(&path, e)); // not another staging that got there first
+            }
         }
     }
     Ok(())
+}
+
+/// A `.<name>.<nonce>.new` file written less than a minute ago (never imported: not a module).
+fn is_young_temp(name: &OsStr, entry: &fs::DirEntry) -> bool {
+    let temp = name
+        .to_str()
+        .is_some_and(|n| n.starts_with('.') && n.ends_with(".new"));
+    let young = entry
+        .metadata()
+        .and_then(|m| m.modified())
+        .is_ok_and(|t| t.elapsed().is_ok_and(|age| age.as_secs() < 60));
+    temp && young && entry.file_type().is_ok_and(|t| t.is_file())
+}
+
+fn is_file_with(path: &Path, text: &str) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
+        && fs::read_to_string(path).ok().as_deref() == Some(text)
+}
+
+fn nonce() -> Result<u64, String> {
+    let mut bytes = [0u8; 8];
+    getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
+    Ok(u64::from_le_bytes(bytes))
+}
+
+/// An error when `dir` is a symbolic link or a junction.
+fn refuse_link(dir: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(dir) {
+        Ok(m) if m.file_type().is_symlink() => Err(format!(
+            "{} is a link: remove it, bmcp writes only into a real folder",
+            dir.display()
+        )),
+        _ => Ok(()),
+    }
 }
 
 fn stage_and_install(blender: &Path, src: &Path, dist: &Path) -> Result<(), String> {
@@ -292,6 +391,7 @@ fn steps(
 }
 
 /// Enables bmcp from the user's preferences and saves them; prints `bmcp-enabled=1` on success.
+/// (Checks the very module it enabled, unlike `ENABLED_EXPR`, which accepts any repository.)
 const ENABLE_EXPR: &str = "import bpy,sys;m='bl_ext.user_default.bmcp';\
     bpy.ops.preferences.addon_enable(module=m);bpy.ops.wm.save_userpref();\
     sys.stdout.write('bmcp-enabled=%d\\n' % (m in bpy.context.preferences.addons))";
@@ -415,7 +515,6 @@ fn extension_check(blender: &Path) -> Check {
     }
 }
 
-/// Prints `bmcp-enabled=1` when an add-on named bmcp (any extension repository) is enabled.
 const ENABLED_EXPR: &str = "import bpy,sys;sys.stdout.write('bmcp-enabled=%d\\n' % \
     any(k.rsplit('.', 1)[-1] == 'bmcp' for k in bpy.context.preferences.addons.keys()))";
 
@@ -500,6 +599,113 @@ fn registered(user: &Value, project: &Value, cwd: &str) -> Option<&'static str> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Makes `link` a directory link to `target` (a junction on Windows: no privilege needed).
+    fn dir_link(target: &Path, link: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).unwrap();
+        #[cfg(windows)]
+        assert!(
+            Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .stdout(Stdio::null())
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+
+    #[test]
+    fn staging_never_works_through_a_link() {
+        let dir = env::temp_dir().join(format!("bmcp-link-test-{}", std::process::id()));
+        let victim = dir.join("victim");
+        fs::create_dir_all(&victim).unwrap();
+        fs::write(victim.join("keep.txt"), "mine").unwrap();
+        fs::create_dir_all(dir.join("a")).unwrap();
+        // The add-on folder itself, then its parent, as links to the victim.
+        dir_link(&victim, &dir.join("a").join("bmcp"));
+        dir_link(&victim, &dir.join("b"));
+        for src in [dir.join("a").join("bmcp"), dir.join("b").join("bmcp")] {
+            let err = write_addon(&src).unwrap_err();
+            assert!(err.contains("is a link"), "{err}");
+        }
+        assert_eq!(fs::read_to_string(victim.join("keep.txt")).unwrap(), "mine");
+        assert_eq!(fs::read_dir(&victim).unwrap().count(), 1);
+        // A link inside the add-on folder is removed, not followed.
+        let real = dir.join("c").join("bmcp");
+        fs::create_dir_all(&real).unwrap();
+        dir_link(&victim, &real.join("inner"));
+        write_addon(&real).unwrap();
+        assert!(!real.join("inner").exists());
+        assert_eq!(fs::read_to_string(victim.join("keep.txt")).unwrap(), "mine");
+        // A hard link to an outside file is replaced, the outside file left as it was.
+        let outside = dir.join("outside.py");
+        fs::write(&outside, "mine").unwrap();
+        fs::remove_file(real.join(FILES[1].0)).unwrap();
+        fs::hard_link(&outside, real.join(FILES[1].0)).unwrap();
+        write_addon(&real).unwrap();
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "mine");
+        assert_eq!(
+            fs::read_to_string(real.join(FILES[1].0)).unwrap(),
+            FILES[1].1
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn staging_replaces_a_folder_named_like_a_file_and_runs_in_parallel() {
+        let dir = env::temp_dir().join(format!("bmcp-par-test-{}", std::process::id()));
+        let src = dir.join("bmcp");
+        fs::create_dir_all(src.join(FILES[1].0).join("sub")).unwrap();
+        write_addon(&src).unwrap();
+        assert_eq!(
+            fs::read_to_string(src.join(FILES[1].0)).unwrap(),
+            FILES[1].1
+        );
+        fs::write(src.join(FILES[2].0), "old").unwrap();
+        let runs: Vec<_> = (0..4)
+            .map(|_| {
+                let src = src.clone();
+                std::thread::spawn(move || write_addon(&src))
+            })
+            .collect();
+        for run in runs {
+            run.join().unwrap().unwrap();
+        }
+        let names = fs::read_dir(&src).unwrap().count();
+        assert_eq!(names, FILES.len(), "no temp file left");
+        assert_eq!(
+            fs::read_to_string(src.join(FILES[2].0)).unwrap(),
+            FILES[2].1
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn staging_removes_what_is_not_the_add_on() {
+        let dir = env::temp_dir().join(format!("bmcp-stage-test-{}", std::process::id()));
+        let src = dir.join("bmcp");
+        fs::create_dir_all(src.join("__pycache__")).unwrap();
+        fs::write(src.join("evil.py"), "x").unwrap();
+        fs::write(src.join("__pycache__").join("ops.cpython-313.pyc"), "x").unwrap();
+        fs::write(src.join(FILES[0].0), "changed").unwrap();
+        write_addon(&src).unwrap();
+        let mut names: Vec<_> = fs::read_dir(&src)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        let mut want: Vec<_> = FILES.iter().map(|(f, _)| f.to_string()).collect();
+        want.sort();
+        assert_eq!(names, want);
+        assert_eq!(
+            fs::read_to_string(src.join(FILES[0].0)).unwrap(),
+            FILES[0].1
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn every_addon_file_is_embedded() {

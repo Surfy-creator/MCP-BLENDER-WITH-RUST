@@ -68,6 +68,9 @@ impl Home {
         let child = Command::new(env!("CARGO_BIN_EXE_bmcp"))
             .args(["headless", "--py", py])
             .env("BMCP_HOME", &self.dir)
+            // Blender's own temp folder goes with the test's, even when the test kills it.
+            .env("TEMP", &self.dir)
+            .env("TMP", &self.dir)
             .env("BLENDER_EXE", blender_exe())
             .env_remove("BMCP_ADDON_PARENT") // the add-on embedded in the binary, as users get it
             .stdout(Stdio::null())
@@ -407,6 +410,30 @@ fn reference_scenario_bytes() {
     assert!(total <= 3000, "T4 {total} bytes");
 }
 
+/// `bmcp headless` loads only `bmcp/` from `<bmcp home>/addon`: a module planted beside it is
+/// never imported (the folder is not on `sys.path`), and stray files inside `bmcp/` are removed.
+#[test]
+#[ignore = "needs Blender: set BLENDER_EXE"]
+fn headless_imports_nothing_planted_beside_the_add_on() {
+    let mut home = Home::new("planted");
+    let addon = home.dir.join("addon");
+    std::fs::create_dir_all(addon.join("bmcp")).unwrap();
+    let marker = home.dir.join("planted-ran");
+    let plant = format!(
+        "open({:?}, 'w').write('x')\n",
+        marker.to_string_lossy().replace('\\', "/")
+    );
+    // difflib: imported by the add-on after it is loaded (json and the like are loaded earlier).
+    for name in ["difflib.py", "sitecustomize.py", "bmcp.py"] {
+        std::fs::write(addon.join(name), &plant).unwrap();
+    }
+    std::fs::write(addon.join("bmcp").join("stray.py"), &plant).unwrap();
+    let (_pid, session) = home.spawn_bmcp("off");
+    assert!(Client::connect(&session).is_ok());
+    assert!(!marker.exists(), "a planted module ran");
+    assert!(!addon.join("bmcp").join("stray.py").exists());
+}
+
 /// A .blend saved by a headless Blender never carries the py log mirror (`serve_blocking` sets
 /// the save handlers, not only the GUI).
 #[test]
@@ -417,8 +444,12 @@ fn headless_save_keeps_the_py_log_out() {
     let mut c = Client::connect(&session).unwrap();
     let mirrored = c.call("py", json!({"code": "result = 'bmcp-py-log' in D.texts"}));
     assert_eq!(mirrored.unwrap(), true); // the session has a mirror that could leak
-    c.call("batch", json!({"ops": [["save", {"path": "t.blend"}]]}))
-        .unwrap();
+    // A copy: the open file stays unsaved, so it can be read back whatever the temp path.
+    c.call(
+        "batch",
+        json!({"ops": [["save", {"path": "t.blend", "copy": true}]]}),
+    )
+    .unwrap();
     let saved = c
         .call(
             "py",

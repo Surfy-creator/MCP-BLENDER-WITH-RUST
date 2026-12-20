@@ -90,7 +90,10 @@ def _resolve(root, head):
 
 
 def check_limit(owner, attr, value):
-    """ValueError when a heavy setting goes past LIMITS (shared with mod)."""
+    """ValueError when a heavy setting goes past LIMITS (shared with mod), or a string holds
+    control characters (names end up in files Blender writes and reads back)."""
+    if isinstance(value, str) and any(c < " " or c == "\x7f" for c in value):
+        raise ValueError(f"{attr} must not contain control characters")
     kinds, rna = set(), owner.bl_rna
     while rna is not None:  # OceanModifier → Modifier → …
         kinds.add(rna.identifier)
