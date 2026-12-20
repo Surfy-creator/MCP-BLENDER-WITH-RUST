@@ -2,7 +2,11 @@
 """Operations run on Blender's main thread.
 
 Tool ops (`TOOL_OPS`) answer one MCP tool each. Edit ops (`EDITS`) run inside an `ops` batch;
-their docstring's first line is what `help` shows, the rest is what `help <op>` adds."""
+their docstring's first line is what `help` shows, the rest is what `help <op>` adds.
+
+An edit op is `def name(args)` (trailing `_` dropped from the name: `del_` → `del`): it validates
+its args with `want()`, finds objects with `obj()`, and returns a short one-line result or None.
+Errors are raised with an actionable message; the batch turns them into one line."""
 
 import bpy
 
@@ -70,6 +74,7 @@ def batch(args, server):
         raise BatchError(f"op {done}: {short_error(e)}; {done} done, rest not run") from e
     finally:
         if out:
+            bpy.context.view_layer.update()  # world matrices and bounds current for reads
             bpy.ops.ed.undo_push(message=f"bmcp: {len(out)} ops")
     return "\n".join(out)
 
@@ -84,3 +89,60 @@ def _unpack(item, i):
         if isinstance(args, dict):
             return item[0], args
     raise TypeError(f"op {i} must be [name, {{args}}]")
+
+
+# -- helpers for edit ops ------------------------------------------------------------------
+REQUIRED = object()
+_KINDS = {
+    "str": str,
+    "int": int,
+    "num": (int, float),
+    "bool": bool,
+    "list": list,
+    "dict": dict,
+}
+
+
+def want(args, key, kind, default=REQUIRED):
+    """`args[key]` checked against `kind` ('str', 'int', 'num', 'bool', 'list', 'dict', 'vec3')."""
+    if key not in args or args[key] is None:
+        if default is REQUIRED:
+            raise ValueError(f"missing arg {key!r}")
+        return default
+    v = args[key]
+    if kind == "vec3":
+        if isinstance(v, (int, float)) and not isinstance(v, bool):
+            return (float(v),) * 3
+        if isinstance(v, list) and len(v) == 3 and all(_is_num(x) for x in v):
+            return tuple(float(x) for x in v)
+        raise ValueError(f"{key} must be [x,y,z] or a number")
+    ok = _is_num(v) if kind == "num" else isinstance(v, _KINDS[kind])
+    if not ok or (kind == "int" and isinstance(v, bool)):
+        raise ValueError(f"{key} must be {kind}")
+    return v
+
+
+def _is_num(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def obj(name):
+    o = bpy.data.objects.get(name) if isinstance(name, str) else None
+    if o is None:
+        raise KeyError(f"no object {str(name)[:60]!r}; scene lists objects")
+    return o
+
+
+def gui_override():
+    """Context for operators that need a window/3D view: empty headless or when none is open."""
+    wm = bpy.context.window_manager
+    for window in wm.windows if wm else ():
+        for area in window.screen.areas:
+            if area.type == "VIEW_3D":
+                region = next((r for r in area.regions if r.type == "WINDOW"), None)
+                return {"window": window, "screen": window.screen, "area": area, "region": region}
+    return {}
+
+
+# Op modules register themselves on import.
+from . import edits, files, scene  # noqa: F401
