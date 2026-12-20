@@ -1,13 +1,13 @@
 use bmcp::{bridge::Client, headless, mcp, tools};
 use serde_json::{Value, json};
 use std::path::PathBuf;
-use std::process::ExitCode;
+use std::process::{ExitCode, Stdio};
 
 const USAGE: &str = "usage: bmcp <scene|ops|look|py|help> ['<json>'|@file.json]
        bmcp ops '[[op,{args}],...]'
        bmcp mcp                  MCP server on stdio
        bmcp ping                 check the link to Blender
-       bmcp headless [--blender EXE] [--addon DIR] [file.blend]";
+       bmcp headless [--blender EXE] [--addon DIR] [--py on|off] [file.blend]";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -57,6 +57,7 @@ fn run_headless(args: &[String]) -> Result<(), String> {
     let mut blender = std::env::var_os("BLENDER_EXE").map(PathBuf::from);
     let mut addon = std::env::var_os("BMCP_ADDON_PARENT").map(PathBuf::from);
     let mut blend = None;
+    let mut py = "off";
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut value = || {
@@ -67,6 +68,10 @@ fn run_headless(args: &[String]) -> Result<(), String> {
         match a.as_str() {
             "--blender" => blender = Some(value()?),
             "--addon" => addon = Some(value()?),
+            "--py" => match it.next().map(String::as_str) {
+                Some(m @ ("on" | "off")) => py = m,
+                _ => return Err("--py takes on or off".into()),
+            },
             f if f.starts_with('-') => return Err(format!("unknown option {f}\n{USAGE}")),
             f if blend.is_none() => blend = Some(PathBuf::from(f)),
             f => return Err(format!("unexpected argument {f}\n{USAGE}")),
@@ -74,9 +79,16 @@ fn run_headless(args: &[String]) -> Result<(), String> {
     }
     let blender = blender.ok_or("Blender not found: pass --blender or set BLENDER_EXE")?;
     let addon = addon.ok_or("add-on not found: pass --addon (folder containing bmcp/)")?;
-    let status = headless::command(&blender, &addon, blend.as_deref())
-        .status()
+    // Blender holds the read end of this pipe: when bmcp ends (even killed), it sees EOF and
+    // stops, so a headless Blender never outlives the bmcp that started it.
+    let mut child = headless::command(&blender, &addon, blend.as_deref())
+        .env("BMCP_PY", py)
+        .env("BMCP_WATCH_STDIN", "1")
+        .stdin(Stdio::piped())
+        .spawn()
         .map_err(|e| format!("{}: {e}", blender.display()))?;
+    let _pipe = child.stdin.take();
+    let status = child.wait().map_err(|e| e.to_string())?;
     status
         .success()
         .then_some(())

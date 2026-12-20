@@ -51,6 +51,9 @@ def register():
 
     if bpy.app.background:
         return  # headless scripts serve only when they call serve_blocking() themselves
+    from . import ui
+
+    ui.register()
     _start()
     bpy.app.timers.register(_tick, persistent=True)
 
@@ -61,10 +64,25 @@ def unregister():
     if bpy.app.timers.is_registered(_tick):
         bpy.app.timers.unregister(_tick)
     _stop()
+    if not bpy.app.background:
+        from . import ui
+
+        ui.unregister()
 
 
 def serve_blocking():
     _start()
+    if os.environ.get("BMCP_WATCH_STDIN") == "1":  # set by `bmcp headless`, which holds the pipe
+        import sys
+        import threading
+
+        server = _server
+
+        def watch():
+            sys.stdin.buffer.read()  # returns at EOF: the bmcp that started us is gone
+            server.request_stop()
+
+        threading.Thread(target=watch, daemon=True).start()
     try:
         _server.serve_forever()
     finally:

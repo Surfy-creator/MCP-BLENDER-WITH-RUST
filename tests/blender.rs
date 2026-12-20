@@ -378,3 +378,35 @@ fn reference_scenario_bytes() {
     assert!(home.dir.join("work").join("t4.png").is_file());
     assert!(total <= 3000, "T4 {total} bytes");
 }
+
+/// A headless Blender started by `bmcp headless` stops when that bmcp dies, even killed.
+#[test]
+#[ignore = "needs Blender: set BLENDER_EXE"]
+fn headless_blender_dies_with_bmcp() {
+    let home = Home::new("lifetime");
+    let mut parent = Command::new(env!("CARGO_BIN_EXE_bmcp"))
+        .args(["headless", "--py", "off"])
+        .env("BMCP_HOME", &home.dir)
+        .env("BLENDER_EXE", blender_exe())
+        .env("BMCP_ADDON_PARENT", addon_parent())
+        .stdout(Stdio::null())
+        .spawn()
+        .expect("start bmcp headless");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let session = loop {
+        if let Some(s) = session::list(&home.sessions()).into_iter().next() {
+            break s;
+        }
+        assert!(Instant::now() < deadline, "no session from bmcp headless");
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    assert!(Client::connect(&session).is_ok());
+    parent.kill().expect("kill bmcp");
+    let _ = parent.wait();
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while home.sessions().join(format!("{}.json", session.pid)).exists() {
+        assert!(Instant::now() < deadline, "Blender outlived bmcp");
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    assert!(Client::connect(&session).is_err(), "Blender still serving");
+}

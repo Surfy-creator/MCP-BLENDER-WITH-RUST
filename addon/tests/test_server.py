@@ -192,9 +192,7 @@ class TimeoutTest(unittest.TestCase):
         s.drain(budget=0.5)
         self.assertEqual(s.executed, 0)
 
-    def test_call_still_running_at_timeout_is_reported(self):
-        s, c = self.start(lambda op, args: time.sleep(0.8))
-
+    def drain_soon(self, s):
         def timer():  # like the GUI timer: drain returns at once while the queue is empty
             end = time.monotonic() + 2
             while time.monotonic() < end:
@@ -202,7 +200,26 @@ class TimeoutTest(unittest.TestCase):
                 time.sleep(0.01)
 
         threading.Thread(target=timer, daemon=True).start()
+
+    def test_call_still_running_at_timeout_is_reported(self):
+        s, c = self.start(lambda op, args: time.sleep(0.8))
+        self.drain_soon(s)
         self.assertIn("still running", json.loads(wire.read_frame(c))["err"])
+
+    def test_deferred_call_answers_when_resumed(self):
+        def begin(call):
+            threading.Timer(0.05, lambda: call.resume() and call.finish(ok=42)).start()
+
+        s, c = self.start(lambda op, args: srv.Deferred(begin))
+        self.drain_soon(s)
+        self.assertEqual(json.loads(wire.read_frame(c))["ok"], 42)
+
+    def test_deferred_call_never_resumes_after_timeout(self):
+        held = []
+        s, c = self.start(lambda op, args: srv.Deferred(held.append))
+        self.drain_soon(s)
+        self.assertIn("still running", json.loads(wire.read_frame(c))["err"])
+        self.assertFalse(held[0].resume())  # a late "Run" click must not run the code
 
 
 if __name__ == "__main__":

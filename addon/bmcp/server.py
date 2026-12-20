@@ -99,12 +99,35 @@ class Call:
             return True
 
     def cancel(self):
-        """True if the call had not started: it will never run."""
+        """True if the call had not started: it will never run. A running call is abandoned:
+        a deferred one (py waiting for the user) can then never resume."""
         with self.lock:
             if self.state == "queued":
                 self.state = "cancelled"
                 return True
+            if self.state == "running":
+                self.state = "abandoned"
             return False
+
+    def resume(self):
+        """For a deferred call: True if its client still waits; the call is then past cancel."""
+        with self.lock:
+            if self.state != "running":
+                return False
+            self.state = "resumed"
+            return True
+
+    def finish(self, ok=None, err=None):
+        self.reply = {"err": err} if err is not None else {"ok": ok}
+        self.done.set()
+
+
+class Deferred:
+    """An op result meaning "answered later": `begin(call)` keeps the call and, on the main
+    thread, ends it with `call.resume()` then `call.finish()` (or `finish(err=…)` if refused)."""
+
+    def __init__(self, begin):
+        self.begin = begin
 
 
 class Server:
@@ -200,13 +223,20 @@ class Server:
     def _run(self, call):
         if not call.start():
             return  # cancelled while queued
+        self.executed += 1
         try:
-            call.reply["ok"] = self._execute(call.op, call.args)
+            result = self._execute(call.op, call.args)
         except Exception as e:  # noqa: BLE001 — op boundary: any error goes back to the client, Blender keeps running
-            call.reply["err"] = short_error(e)
-        finally:
-            self.executed += 1
-            call.done.set()
+            call.finish(err=short_error(e))
+            return
+        if isinstance(result, Deferred):
+            result.begin(call)  # answered later, on the main thread
+        else:
+            call.finish(ok=result)
+
+    def client_count(self):
+        with self._lock:
+            return len(self._clients)
 
     def drain(self, budget=0.02):
         """GUI timer callback body: runs queued calls for at most `budget` seconds."""
@@ -224,6 +254,10 @@ class Server:
                 self._run(self._queue.get(timeout=0.2))
             except queue.Empty:
                 continue
+
+    def request_stop(self):
+        """Any thread: serve_forever() returns within its poll interval."""
+        self._stop.set()
 
     def close(self):
         self._stop.set()
