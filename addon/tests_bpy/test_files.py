@@ -7,6 +7,7 @@ import os
 import tempfile
 
 import bpy
+from bmcp import files
 from bmcp.server import BatchError
 from helpers import SceneTest, batch, call
 
@@ -443,12 +444,41 @@ class FilesTest(SceneTest):
 
     def test_obj_mtl_with_inside_texture_imports(self):
         os.makedirs(self.work, exist_ok=True)
+        img = bpy.data.images.new("t", 4, 4)
+        img.filepath_raw = os.path.join(self.work, "t.png")
+        img.file_format = "PNG"
+        img.save()
+        bpy.data.images.remove(img)
         with open(os.path.join(self.work, "m.mtl"), "w") as f:
-            f.write("# made by hand // comment\nnewmtl M\nKd 0.11 0.22 0.33\nmap_Kd t.png\n")
+            # "//" outside a texture line (a comment, a material name) is not a network path.
+            f.write("# made by hand // comment\nnewmtl M//x\nnewmtl M\nKd 0.11 0.22 0.33\n")
+            f.write("map_Kd t.png\n")
         self.obj("m.mtl")
         batch(["import", {"path": "o.obj"}])
         self.assertAlmostEqual(self.red(), 0.11, places=2)
-        self.assertNotIn("obj-", " ".join(o.name for o in bpy.data.objects))
+        loaded = [i for i in bpy.data.images if os.path.basename(i.filepath) == "t.png"]
+        self.assertEqual(len(loaded), 1)
+        self.assertFalse(any("bmcp-obj-" in o.name for o in bpy.data.objects))
+
+    def test_obj_root_relative_mtllib_is_read_from_the_obj_folder(self):
+        os.makedirs(self.work, exist_ok=True)
+        with open(os.path.join(self.work, "m.mtl"), "w") as f:
+            f.write("newmtl M\nKd 0.11 0.22 0.33\n")
+        self.obj("/m.mtl")  # Blender joins it to the OBJ's folder
+        batch(["import", {"path": "o.obj"}])
+        self.assertEqual(self.red(), 0.11)
+
+    def test_obj_copy_goes_next_to_material_files_on_another_drive(self):
+        here = os.path.splitdrive(self.work)[0]
+        if not here:
+            self.skipTest("no drives here")
+        other = "Q:" if here.upper() != "Q:" else "R:"
+        tmp = files.paths.ensure_dir(files.paths.temp_dir())
+        self.assertEqual(files._copy_home([os.path.join(here + "\\", "m.mtl")], "x"), tmp)
+        folder = other + "\\p"
+        self.assertEqual(files._copy_home([other + "\\p\\m.mtl"], folder), folder)
+        with self.assertRaises(ValueError):
+            files._copy_home([other + "\\m.mtl", here + "\\m.mtl"], folder)
 
     def test_obj_mtllib_that_blender_never_reads_still_imports(self):
         with open(os.path.join(self.outside, "secret.mtl"), "w") as f:

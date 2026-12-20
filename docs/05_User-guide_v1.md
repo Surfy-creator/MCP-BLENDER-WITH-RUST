@@ -84,11 +84,11 @@ Allowed: that folder, bmcp's temp folder and the folder of the open .blend. Anyt
 other folders, `..`, network or device paths, links that lead out — is refused. A glTF whose
 buffers or images point outside those folders is refused. An OBJ is imported with only the
 material files (`mtllib`, and the .mtl named like the OBJ) that bmcp finds inside those folders:
-one outside them, hard-linked from elsewhere or naming a network texture is refused;
-names with control characters (a newline, a tab) are refused too; one that
-does not exist is skipped. Other files you import or open through bmcp lose their references to
-files outside them (for an FBX, only after Blender has loaded it: prefer glTF or OBJ from
-untrusted sources).
+one outside them, one with several hard links, or one whose texture lines name a network or
+device path is refused; a name that leads nowhere is skipped. Textures elsewhere on this computer
+that a material file names, and an FBX's textures, are loaded by Blender and then removed: prefer
+glTF from untrusted sources. Names and text values given to ops cannot hold control characters
+(a newline, a tab).
 
 bmcp home: `%LOCALAPPDATA%\bmcp` on Windows, `~/.local/state/bmcp` elsewhere, or `BMCP_HOME`.
 It holds the session keys: keep it in a folder only you can read (on Windows bmcp relies on

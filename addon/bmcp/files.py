@@ -280,6 +280,10 @@ _CONTINUATION = re.compile(rb"\\[\x00-\x09\x0b-\x20]*\Z")
 _PATH_MAX = 1024  # Blender's FILE_MAX
 _NETWORK = re.compile(rb"[\\/]{2}")  # \\host\share, //host, \\.\device, \\?\UNC
 _NOISE = re.compile(rb"[\x00-\x20\"']")  # quotes and white space, dropped before that search
+_WHITE = bytes(range(33))  # every byte Blender's reader counts as white space
+_SEPARATORS = "\\/" if os.name == "nt" else "/"
+# The .mtl lines whose last word Blender's MTL reader loads as an image (obj_import_mtl.cc).
+_TEXTURE_KEYS = (b"map_", b"bump", b"refl", b"disp", b"decal", b"norm")
 
 
 def _obj_lines(data):
@@ -296,7 +300,7 @@ def _obj_lines(data):
 
 def _mtllib_name(line):
     """The material library a logical line names, or None when it is not an `mtllib` line."""
-    line = line.lstrip(bytes(range(33)))
+    line = line.lstrip(_WHITE)
     if not (len(line) >= 7 and line[:6] == b"mtllib" and line[6] <= 0x20):
         return None
     name = line[7:].strip(b" \t\r\n")
@@ -313,8 +317,9 @@ def _material_file(folder, raw):
         name = raw.decode("utf-8").strip()
     except UnicodeDecodeError:
         return None
+    name = name.lstrip(_SEPARATORS)  # Blender joins "/x.mtl" to the OBJ's folder as "x.mtl"
     if not name or os.path.isabs(name) or os.path.splitdrive(name)[0]:
-        return None  # Blender joins even an absolute name to the OBJ's folder: nothing found
+        return None  # Blender joins even a drive path to the OBJ's folder: nothing found
     path = os.path.normpath(os.path.join(folder, name))
     if not os.path.isfile(path):
         return None
@@ -323,18 +328,15 @@ def _material_file(folder, raw):
         raise ValueError(f"refused: {_short(real)} has several hard links")
     with open(real, "rb") as f:
         for line in f.read().split(b"\n"):
-            line = line.lstrip(bytes(range(33)))
-            if line and not line.startswith(b"#") and _NETWORK.search(_NOISE.sub(b"", line)):
+            line = line.lstrip(_WHITE)
+            if line.startswith(_TEXTURE_KEYS) and _NETWORK.search(_NOISE.sub(b"", line)):
                 raise ValueError(f"refused: {_short(real)} names a network or device path")
     return real
 
 
 def _library_line(real, folder):
     """`mtllib <path of real from folder>`, in a form Blender's reader and Python resolve alike."""
-    try:
-        rel = os.path.relpath(real, folder)
-    except ValueError:
-        raise ValueError("refused: a material file is on another drive than bmcp's temp") from None
+    rel = os.path.relpath(real, folder)
     raw = rel.encode("utf-8")
     plain = all(c > 0x20 for c in (raw[0], raw[-1])) and b'"' not in raw and b"\0" not in raw
     if not plain or (os.name == "nt" and b"/" in raw):
@@ -342,6 +344,16 @@ def _library_line(real, folder):
     if len(os.path.join(folder, rel).encode()) >= _PATH_MAX:
         raise ValueError(f"refused: material file path too long {_short(real)}")
     return b"mtllib " + raw
+
+
+def _copy_home(mtls, folder):
+    """Where the copy goes: bmcp's temp folder, else the OBJ's own folder when the material files
+    are on another drive (a relative path cannot cross drives)."""
+    for home in (paths.ensure_dir(paths.temp_dir()), folder):
+        drive = os.path.splitdrive(home)[0].lower()
+        if all(os.path.splitdrive(m)[0].lower() == drive for m in mtls):
+            return home
+    raise ValueError("refused: the OBJ's material files are on several drives")
 
 
 @contextmanager
@@ -360,7 +372,7 @@ def _vetted_obj(p):
         real = _material_file(folder, raw)
         if real and real not in mtls:
             mtls.append(real)
-    tmp = tempfile.mkdtemp(prefix="obj-", dir=paths.ensure_dir(paths.temp_dir()))
+    tmp = tempfile.mkdtemp(prefix=".bmcp-obj-", dir=_copy_home(mtls, folder))
     try:
         copy = os.path.join(tmp, os.path.basename(p))
         body = b"\n".join([_library_line(m, tmp) for m in mtls] + lines)
