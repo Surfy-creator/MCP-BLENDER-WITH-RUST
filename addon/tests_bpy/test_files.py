@@ -155,6 +155,11 @@ class FilesTest(SceneTest):
         node.directory = self.work
         batch(["render", {"path": "ok.png", "res": [16, 16]}])
         self.assertIn("'{'", self.refused(["render", {"path": "t{camera}.png", "res": [16, 16]}]))
+        node.directory = os.path.join(self.work, "{camera_name}")
+        self.assertIn("File Output", self.refused(["render", {"path": "ok.png", "res": [16, 16]}]))
+        bpy.data.node_groups.remove(tree)
+        batch(["export", {"path": "m{1}.obj", "names": ["Cube"]}],
+              ["import", {"path": "m{1}.obj"}])
         os.makedirs(self.work, exist_ok=True)
         img = bpy.data.images.new("tex", 4, 4)
         img.save(filepath=os.path.join(self.work, "tex{1}.png"))

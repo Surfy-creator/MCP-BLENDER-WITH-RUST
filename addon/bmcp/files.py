@@ -47,10 +47,14 @@ def roots():
 
 
 def confine(raw, **kw):
-    """A path from a request. Paths stored in files go through _within() instead."""
-    if isinstance(raw, str) and ("{" in raw or "}" in raw):  # Blender's {camera} templates
-        raise paths.PathError("'{' and '}' are not allowed in request paths")
     return paths.confine(raw, roots(), paths.work_dir(), **kw)
+
+
+def _no_template(raw):
+    """Blender expands {camera}-style templates in render output paths: none from a request."""
+    if isinstance(raw, str) and ("{" in raw or "}" in raw):
+        raise paths.PathError("'{' and '}' are not allowed in render paths")
+    return raw
 
 
 def _short(p):
@@ -206,7 +210,7 @@ def _check_file_outputs():
                 continue
             # The file name may hold Blender templates ({blend_name}) but no folder of its own.
             folder, name = bpy.path.abspath(node.directory or "//"), node.file_name
-            if "/" in name or "\\" in name or not _within(folder, allowed):
+            if "/" in name or "\\" in name or "{" in folder or not _within(folder, allowed):
                 raise PermissionError(f"File Output node {node.name[:40]!r} writes outside the "
                                       "allowed folders; move it or remove it")
 
@@ -302,7 +306,7 @@ def _blender_op(fn, *a):
 def render(args):
     """Render a still to a file.
     path: .png/.jpg in the allowed folders; res [w,h]; engine; samples; camera (scene's)"""
-    p = confine(want(args, "path", "str"), exts=set(IMAGES))
+    p = confine(_no_template(want(args, "path", "str")), exts=set(IMAGES))
     _check_file_outputs()
     scene = bpy.context.scene
     settings = _render_settings(scene, args, p)

@@ -99,7 +99,9 @@ def check_limit(owner, attr, value):
         if name == attr and kind in kinds and value > top:
             raise ValueError(f"{attr} is at most {top}")
     if attr == "voxel_size" and isinstance(owner, bpy.types.Modifier):
-        low = (max(owner.id_data.dimensions) or 1.0) / VOXELS
+        corners = owner.id_data.bound_box  # local space, where the remesh works
+        size = max(max(c[i] for c in corners) - min(c[i] for c in corners) for i in range(3))
+        low = (size or 1.0) / VOXELS
         if value < low:
             raise ValueError(f"voxel_size is at least {fmt.num(low)} for this object")
 

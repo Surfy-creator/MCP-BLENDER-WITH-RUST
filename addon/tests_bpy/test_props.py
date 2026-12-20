@@ -97,6 +97,8 @@ class PropTest(SceneTest):
         batch(["mod", {"on": "Cube", "type": "REMESH", "name": "R"}])
         self.assertIn("at least", self.refused("Cube", 'modifiers["R"].voxel_size', 0.0001))
         prop("Cube", 'modifiers["R"].voxel_size', 0.05)
+        bpy.data.objects["Cube"].scale = (0.001,) * 3  # the remesh works in local space
+        prop("Cube", 'modifiers["R"].voxel_size', 0.05)
         batch(["mod", {"on": "Cube", "type": "OCEAN", "name": "O"}])
         self.assertIn("at most 16", self.refused("Cube", 'modifiers["O"].resolution', 1024))
         self.assertIn("at most", self.refused("@scene", "eevee.taa_render_samples", 16_777_216))
