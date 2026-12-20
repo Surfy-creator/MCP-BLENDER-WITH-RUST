@@ -73,8 +73,37 @@ pub fn list() -> Value {
     json!({ "tools": tools })
 }
 
+/// What a tool returns: text for both faces, plus an inline image for MCP (`look` with inline).
+#[derive(Debug, PartialEq)]
+pub struct Output {
+    pub text: String,
+    /// (base64 data, mime type)
+    pub image: Option<(String, String)>,
+}
+
+impl From<Value> for Output {
+    fn from(v: Value) -> Self {
+        let image = match (&v["image"], v["mime"].as_str()) {
+            (Value::String(data), Some(mime)) if mime.starts_with("image/") => {
+                Some((data.clone(), mime.to_string()))
+            }
+            _ => None,
+        };
+        match image {
+            Some(_) => Output {
+                text: render(v["text"].clone()),
+                image,
+            },
+            None => Output {
+                text: render(v),
+                image: None,
+            },
+        }
+    }
+}
+
 /// Runs a tool against the default Blender; the text is what both MCP and the CLI print.
-pub fn call(name: &str, args: Value) -> Result<String, String> {
+pub fn call(name: &str, args: Value) -> Result<Output, String> {
     let tool = TOOLS
         .iter()
         .find(|t| t.name == name)
@@ -86,7 +115,7 @@ pub fn call(name: &str, args: Value) -> Result<String, String> {
     };
     Client::connect_default()
         .and_then(|mut c| c.call(tool.op, args))
-        .map(render)
+        .map(Output::from)
         .map_err(|e| clip(&e, 200))
 }
 
@@ -117,6 +146,17 @@ mod tests {
     fn schemas_parse_and_list_is_deterministic() {
         assert_eq!(list().to_string(), list().to_string());
         assert_eq!(list()["tools"].as_array().unwrap().len(), 5);
+    }
+
+    #[test]
+    fn inline_images_split_from_text() {
+        let out =
+            Output::from(json!({"text": "p.jpg 64x36", "image": "/9j/", "mime": "image/jpeg"}));
+        assert_eq!(out.text, "p.jpg 64x36");
+        assert_eq!(out.image, Some(("/9j/".into(), "image/jpeg".into())));
+        let out = Output::from(json!({"image": "x", "mime": "text/html"}));
+        assert!(out.image.is_none());
+        assert_eq!(Output::from(json!("rows")).text, "rows");
     }
 
     #[test]

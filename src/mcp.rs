@@ -1,7 +1,7 @@
 //! MCP over stdio, dual-era: modern 2026-07-28 (stateless, `server/discover`, version in
 //! each request's `_meta`) and legacy `initialize` clients. Newline-delimited JSON-RPC.
 
-use crate::tools;
+use crate::tools::{self, Output};
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
 
@@ -68,7 +68,7 @@ fn next_line(r: &mut impl BufRead, max: usize) -> io::Result<Option<Option<Vec<u
 
 /// One message in, at most one reply out (notifications and client responses get none).
 /// `call` runs a tool.
-pub fn handle(msg: &Value, call: impl Fn(&str, Value) -> Result<String, String>) -> Option<Value> {
+pub fn handle(msg: &Value, call: impl Fn(&str, Value) -> Result<Output, String>) -> Option<Value> {
     let Some(obj) = msg.as_object() else {
         return Some(error(Value::Null, -32600, "invalid request"));
     };
@@ -153,16 +153,17 @@ fn initialize(requested: Option<&str>) -> Value {
     })
 }
 
-fn tool_result(r: Result<String, String>) -> Value {
-    let (text, is_error) = match r {
-        Ok(t) => (t, false),
-        Err(e) => (e, true),
-    };
-    let mut v = json!({"content": [{"type": "text", "text": text}]});
-    if is_error {
-        v["isError"] = json!(true);
+fn tool_result(r: Result<Output, String>) -> Value {
+    match r {
+        Ok(out) => {
+            let mut content = vec![json!({"type": "text", "text": out.text})];
+            if let Some((data, mime)) = out.image {
+                content.push(json!({"type": "image", "data": data, "mimeType": mime}));
+            }
+            json!({ "content": content })
+        }
+        Err(e) => json!({"content": [{"type": "text", "text": e}], "isError": true}),
     }
-    v
 }
 
 /// Modern results carry `resultType` and the server's identity; legacy clients ignore both.
@@ -184,7 +185,7 @@ fn error(id: Value, code: i64, message: &str) -> Value {
 mod tests {
     use super::*;
 
-    fn no_blender(_: &str, _: Value) -> Result<String, String> {
+    fn no_blender(_: &str, _: Value) -> Result<Output, String> {
         Err("no Blender".into())
     }
 

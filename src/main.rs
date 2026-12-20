@@ -42,7 +42,7 @@ fn cli_tool(tool: &str, arg: Option<&str>) -> Result<(), String> {
             }
         }
     };
-    println!("{}", tools::call(tool, args)?);
+    println!("{}", tools::call(tool, args)?.text);
     Ok(())
 }
 
