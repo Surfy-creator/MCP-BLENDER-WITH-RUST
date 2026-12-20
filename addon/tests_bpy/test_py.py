@@ -185,6 +185,24 @@ class PyTest(SceneTest):
         pyexec.on_load_post()
         self.assertNotIn(pyexec.LOG_TEXT, bpy.data.texts)  # ...gets none
 
+    def test_run_unticked_starts_the_cooldown(self):
+        self.waiting("a = 1")
+        pyexec.answer(False, why="refused: Run without ticking 'I have read all of it'")
+        self.assertGreater(pyexec._refused_at[0], 0.0)
+
+    def test_saved_files_never_carry_the_log(self):
+        with self.assertRaises(PermissionError):
+            self.py("secret_project = 1")
+        self.assertIn(pyexec.LOG_TEXT, bpy.data.texts)
+        for kind, fn in ui.HANDLERS:  # what ui.register() adds in the GUI
+            getattr(bpy.app.handlers, kind).append(fn)
+            self.addCleanup(getattr(bpy.app.handlers, kind).remove, fn)
+        path = os.path.join(os.environ["BMCP_HOME"], "shared.blend")
+        bpy.ops.wm.save_as_mainfile(filepath=path, copy=True)
+        with bpy.data.libraries.load(path) as (src, _):
+            self.assertNotIn(pyexec.LOG_TEXT, list(src.texts))
+        self.assertIn(pyexec.LOG_TEXT, bpy.data.texts)  # still mirrored in this session
+
     def test_unwritable_log_means_no_run(self):
         c = self.waiting("bpy.ops.mesh.primitive_monkey_add()")
         os.makedirs(pyexec.log_path())  # a folder where the log file should be: open() fails
@@ -214,3 +232,6 @@ class DialogTextTest(SceneTest):
 
     def test_invisible_characters_are_spelled_out(self):
         self.assertEqual(ui.display("a\u202eb\u200bc\td"), "a\\u202eb\\u200bc    d")
+
+    def test_look_alike_letters_are_spelled_out(self):
+        self.assertEqual(ui.display("p\u0430ss = 'caf\u00e9'"), "p\\u0430ss = 'caf\u00e9'")

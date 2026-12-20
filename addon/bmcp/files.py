@@ -8,8 +8,10 @@ right after the load those references are removed, so their content never reache
 only write inside the roots."""
 
 import base64
+import json
 import os
 import re
+import struct
 from contextlib import contextmanager
 
 import bpy
@@ -251,11 +253,45 @@ def open_(args):
     return _scrubbed(f"{_short(p)}: {len(bpy.context.scene.objects)} objects", n)
 
 
+def _check_gltf_uris(p):
+    """A glTF's buffers and images are read by the importer before anything can be scrubbed:
+    each file they name must sit under the allowed folders (embedded `data:` URIs are fine)."""
+    for item in [*(_gltf_json(p).get("buffers") or []), *(_gltf_json(p).get("images") or [])]:
+        uri = item.get("uri") if isinstance(item, dict) else None
+        if not isinstance(uri, str) or uri.startswith("data:"):
+            continue
+        if re.match(r"^[A-Za-z][A-Za-z0-9+.-]+:", uri):  # file:, http: ... (not a drive letter)
+            raise paths.PathError(f"glTF uri {uri[:40]!r}: only relative paths or data: URIs")
+        name = re.sub(rb"%([0-9A-Fa-f]{2})", lambda m: bytes([int(m[1], 16)]), uri.encode())
+        confine(os.path.join(os.path.dirname(p), name.decode("utf-8", "replace")))
+
+
+def _gltf_json(p):
+    """The JSON of a .gltf, or the JSON chunk of a .glb (the binary chunk is not read)."""
+    with open(p, "rb") as f:
+        if p.lower().endswith(".glb"):
+            head = f.read(20)
+            if len(head) < 20 or head[:4] != b"glTF" or head[16:20] != b"JSON":
+                raise ValueError("not a GLB file")
+            raw = f.read(struct.unpack_from("<I", head, 12)[0])
+        else:
+            raw = f.read()
+    try:
+        doc = json.loads(raw)
+    except ValueError as e:
+        raise ValueError(f"glTF JSON: {e}") from None
+    if not isinstance(doc, dict):
+        raise TypeError("glTF JSON is not an object")
+    return doc
+
+
 @edit
 def import_(args):
     """Import glTF/GLB, FBX, OBJ or STL into the scene.
     path: str — existing file under the allowed folders"""
     p = confine(want(args, "path", "str"), must_exist=True, exts=set(IMPORTERS))
+    if p.lower().endswith((".gltf", ".glb")):
+        _check_gltf_uris(p)
     before, blocks = set(bpy.data.objects), external_blocks()
     with bpy.context.temp_override(**gui_override()):
         _blender_op(IMPORTERS[os.path.splitext(p)[1].lower()], p)

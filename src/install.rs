@@ -32,7 +32,7 @@ const FILES: [(&str, &str); 13] = embed!(
     "ui.py",
     "wire.py",
 );
-const MIN_BLENDER: [u32; 2] = [4, 2];
+const MIN_BLENDER: [u32; 2] = [5, 0]; // compositor node groups, strips_all, File Output paths
 /// Longest line `doctor` prints.
 const LINE: usize = 100;
 
@@ -193,12 +193,26 @@ fn fresh_dir() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-fn stage_and_install(blender: &Path, src: &Path, dist: &Path) -> Result<(), String> {
+/// A fresh folder holding the embedded add-on as `bmcp/` (for `bmcp headless`); the caller
+/// removes it.
+pub fn stage_addon() -> Result<PathBuf, String> {
+    let stage = fresh_dir()?;
+    write_addon(&stage.join("bmcp"))?;
+    Ok(stage)
+}
+
+fn write_addon(src: &Path) -> Result<(), String> {
     let io = |what: &Path, e: std::io::Error| format!("{}: {e}", what.display());
     fs::create_dir(src).map_err(|e| io(src, e))?;
     for (name, text) in FILES {
         fs::write(src.join(name), text).map_err(|e| io(src, e))?;
     }
+    Ok(())
+}
+
+fn stage_and_install(blender: &Path, src: &Path, dist: &Path) -> Result<(), String> {
+    let io = |what: &Path, e: std::io::Error| format!("{}: {e}", what.display());
+    write_addon(src)?;
     fs::create_dir_all(dist).map_err(|e| io(dist, e))?;
     let zip = dist.join(zip_name()?);
     let _ = fs::remove_file(&zip); // a stale zip must not pass for a fresh build
@@ -262,7 +276,12 @@ fn steps(
             // `install-file --enable` does not save the preferences: a fresh profile would
             // start Blender with bmcp installed but off.
             "enable",
-            args(&[s("--background"), s("--python-expr"), s(ENABLE_EXPR)]),
+            args(&[
+                s("--background"),
+                s("--disable-autoexec"),
+                s("--python-expr"),
+                s(ENABLE_EXPR),
+            ]),
             Some("bmcp-enabled=1".into()),
         ),
     ]
@@ -357,7 +376,7 @@ fn blender_check(found: &Result<Found, String>) -> Check {
     let shown = format!("Blender {version} ({}): {}", b.via, b.path.display());
     match numbers(version)[..] >= MIN_BLENDER[..] {
         true => Ok(shown),
-        false => Err(format!("{shown}; fix: install Blender 4.2 or later")),
+        false => Err(format!("{shown}; fix: install Blender 5.0 or later")),
     }
 }
 
@@ -555,8 +574,8 @@ mod tests {
         let out = "Read prefs\nBlender 5.3.1\n\tbuild date: x\n";
         assert_eq!(parse_version(out), Some("5.3.1"));
         assert_eq!(parse_version("Blender 4.2.0 LTS"), Some("4.2.0"));
-        assert!(numbers("4.10.0")[..] >= MIN_BLENDER[..]);
-        assert!(numbers("4.1.1")[..] < MIN_BLENDER[..]);
+        assert!(numbers("5.10.0")[..] >= MIN_BLENDER[..]);
+        assert!(numbers("4.5.3")[..] < MIN_BLENDER[..]);
     }
 
     #[test]

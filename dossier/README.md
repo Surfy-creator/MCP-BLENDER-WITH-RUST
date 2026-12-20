@@ -66,7 +66,7 @@ baseline screenshot, build with `execute_blender_code`, query, texture, look, sc
 thumbnail, save.
 
 ```text
-initialize 478 B; tools/list 12 tools
+initialize 454 B; tools/list 12 tools (2,731 B)
 get_scene_info               in 2 B     out 120 B   3 objects
 get_viewport_screenshot      in 17 B    out 165 B   + JPEG 480x270
 execute_blender_code         in 1869 B  out 24 B    {"objects":9,"tris":108}  collections, crate, 8 iron bands, 2 materials
@@ -93,9 +93,46 @@ Each batch was verified by an independent agent that did not see the author's as
 |---|---:|---:|---:|---:|---|
 | B4 first pass | 6 | 7 | 4 | 9 | block (Ask dialog could hide code) |
 | B4 after fixes | 9 | 8 | 8 | 9 | continue |
-| Final (B5) | see below | | | | |
+| Final (B5, `f735b10`) | 8 | 8 | 7 | 9 | continue (average 8.1; one medium, fixed below) |
 
-Final audit: see [quality and security report](04_Quality-security-report.md).
+### Final audit
+
+An independent verifier ran the gate, the Blender tests, `cargo audit`, gitleaks and ruff with
+security rules, re-measured every byte figure through `bmcp mcp`, installed bmcp in a temporary
+profile (doctor: installed **and enabled**) and probed the bridge, the py gate, path
+confinement and the property setter. Nothing critical or high. Goal items:
+
+| # | Item | Score |
+|---|---|---:|
+| 1 | Loopback HMAC bridge, capped frames, attacks run nothing | 9 |
+| 2 | CVE classes closed (py gate, confinement, no egress, threat model) | 7 → fixed |
+| 3 | MCP, 5 tools, 1,336 B + 190 B, `--compat` 2,731 B | 10 |
+| 4 | One ops batch for the whole modelling range, tested on 5.3.1 | 8 |
+| 5 | Scene reads with fields/filter/limit/since; summary 122 B | 9 |
+| 6 | look in the GUI and headless, file or inline | 10 |
+| 7 | CLI = MCP output; `--compat` names | 9 |
+| 8 | Reference scenario 2,840 B ≤ 3,000 B | 9 |
+| 9 | install + doctor on Blender 5.3.1 | 9 |
+| 10 | README, user guide, dossier | 6 → fixed |
+
+Findings and what was done:
+
+| Severity | Finding | Fix |
+|---|---|---|
+| Medium | A .glTF inside an allowed folder could name a buffer outside it; the importer read it before the scrub | glTF/GLB buffer and image URIs are confined before import (tests: relative, percent-encoded, absolute, `file:`, GLB chunk) |
+| Medium | `bmcp headless` needed `--addon` | uses the add-on embedded in bmcp; the Blender tests now run that way |
+| Medium | Dead link and empty row in this dossier | this section |
+| Low | The py log mirror was saved into .blend files | taken out before every save, back after (tested) |
+| Low | Look-alike letters were shown as is in the Ask dialog | everything beyond Latin-1 is spelled `\uXXXX` |
+| Low | *Run* without the tick did not start the cooldown | every refusal does |
+| Low | Session keys rely on folder permissions on Windows | stated in the user guide |
+| Low | The install's enable step ran without `--disable-autoexec` | added |
+| Low | Confinement code needs Blender 5 data (compositor node groups, `strips_all`, File Output paths) | minimum raised to Blender 5.0 |
+| Low | Home folder logic written twice in the extension | one function |
+| Low | Docs: CI scope, no-egress scope, `initialize` size | corrected |
+
+Open lows: some RNA checks are duplicated between `prop` and `mod set`; no tracked ruff
+configuration; the Blender tests leave a fixed temp folder.
 
 ## Residual risks
 

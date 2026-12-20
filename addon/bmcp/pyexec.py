@@ -29,7 +29,8 @@ COOLDOWN = 10.0  # seconds after the user refuses during which new ask calls are
 OFF = "py is off: turn it on in Blender > Preferences > Add-ons > bmcp (never over the socket)"
 _pending = {}  # the one call waiting for the user's answer in ask mode
 _refused_at = [0.0]
-_last = [""]  # last line written to the record: what the panel shows, whatever a .blend carries
+_last = [""]
+_mirrored = [False]  # a mirror existed when the save began  # last line written to the record: what the panel shows, whatever a .blend carries
 
 
 class PyError(BatchError):
@@ -111,7 +112,7 @@ def log_path():
 
 def audit(current, decision, code):
     """One log line, written before the code runs (or is refused). The file is the record: append
-    only, kept outside any .blend; the text block only mirrors its tail."""
+    only, kept outside any .blend; the text block only mirrors its tail, and is never saved."""
     first = next((ln.strip() for ln in code.splitlines() if ln.strip()), "")
     digest = hashlib.sha256(code.encode()).hexdigest()[:16]
     line = (f"{time.strftime('%Y-%m-%d %H:%M:%S')} {current} {decision} {len(code.encode())}B "
@@ -202,7 +203,7 @@ def answer(accepted, why="refused by the user"):
         call.finish(err=f"not run: the py log could not be written ({e.strerror})")
         return "not run: log not writable"
     if not accepted:
-        if why == "refused by the user":
+        if why.startswith("refused"):  # Cancel, Enter, Run unticked: not a file load
             _refused_at[0] = time.monotonic()
         call.finish(err=f"not run: {why}")
         return why
@@ -214,9 +215,24 @@ def answer(accepted, why="refused by the user"):
 
 
 @bpy.app.handlers.persistent
+def on_save_pre(*_args):
+    """The mirror is taken out of every saved file: the log must not travel in shared .blends."""
+    text = bpy.data.texts.get(LOG_TEXT)
+    _mirrored[0] = text is not None
+    if text is not None:
+        bpy.data.texts.remove(text)
+
+
+@bpy.app.handlers.persistent
+def on_save_post(*_args):
+    if _mirrored[0] and os.path.exists(log_path()):
+        _mirror(log_path())
+
+
+@bpy.app.handlers.persistent
 def on_load_post(*_args):
-    """An opened .blend that carries a `bmcp-py-log` shows the record instead. A file without one
-    gets none: the log of other projects must not travel in files the user shares."""
+    """A .blend saved before bmcp kept the mirror out of files may carry an old `bmcp-py-log`:
+    it shows the record instead."""
     path = log_path()
     if LOG_TEXT in bpy.data.texts and os.path.exists(path):
         _mirror(path)

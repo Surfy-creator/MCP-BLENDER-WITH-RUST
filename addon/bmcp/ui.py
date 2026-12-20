@@ -13,9 +13,11 @@ TEXT_WIDTH = 560  # px at 1x scale for the code rows of the 640 px dialog, margi
 
 
 def display(line):
-    """A code line as shown: tabs as spaces, invisible characters (zero-width, bidi overrides,
-    controls) spelled out so nothing can hide in them."""
-    return "".join(c if c.isprintable() else f"\\u{ord(c):04x}" for c in line.replace("\t", "    "))
+    """A code line as shown: tabs as spaces; invisible characters (zero-width, bidi overrides,
+    controls) and anything past Latin-1 (look-alikes such as Cyrillic o, U+043E) spelled out as \\uXXXX,
+    so nothing can hide or pass for something else."""
+    return "".join(c if c.isprintable() and ord(c) <= 0xFF else f"\\u{ord(c):04x}"
+                   for c in line.replace("\t", "    "))
 
 
 def wrap(line, limit, measure):
@@ -129,17 +131,20 @@ class BMCP_PT_panel(bpy.types.Panel):
 CLASSES = (Preferences, BMCP_OT_py_confirm, BMCP_PT_panel)
 
 
+HANDLERS = (("load_pre", pyexec.on_load), ("load_post", pyexec.on_load_post),
+            ("save_pre", pyexec.on_save_pre), ("save_post", pyexec.on_save_post))
+
+
 def register():
     for cls in CLASSES:
         bpy.utils.register_class(cls)
-    bpy.app.handlers.load_pre.append(pyexec.on_load)
-    bpy.app.handlers.load_post.append(pyexec.on_load_post)
+    for kind, fn in HANDLERS:
+        getattr(bpy.app.handlers, kind).append(fn)
 
 
 def unregister():
-    if pyexec.on_load in bpy.app.handlers.load_pre:
-        bpy.app.handlers.load_pre.remove(pyexec.on_load)
-    if pyexec.on_load_post in bpy.app.handlers.load_post:
-        bpy.app.handlers.load_post.remove(pyexec.on_load_post)
+    for kind, fn in HANDLERS:
+        if fn in getattr(bpy.app.handlers, kind):
+            getattr(bpy.app.handlers, kind).remove(fn)
     for cls in reversed(CLASSES):
         bpy.utils.unregister_class(cls)

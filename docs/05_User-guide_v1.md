@@ -66,10 +66,10 @@ request can change it.
 
 In the Ask dialog:
 
-- Long lines are wrapped (`↪` marks a continuation); invisible or look-alike characters are
-  shown as `\uXXXX`, with a note when the code is not shown exactly as typed. The full code is
+- Long lines are wrapped (`↪` marks a continuation); invisible characters and any character
+  beyond Latin-1 (look-alikes such as Cyrillic letters) are shown as `\uXXXX`, with a note when the code is not shown exactly as typed. The full code is
   also in the Text Editor block `bmcp-py-pending` while the dialog is open.
-- Enter or Cancel refuses. After a refusal, new `py` requests are refused for 10 seconds.
+- Enter, Cancel or *Run* without the tick refuses. After a refusal, new `py` requests are refused for 10 seconds.
 - If Claude stopped waiting (5 minutes) or disconnected, a late *Run* runs nothing.
 - Opening another file cancels the pending call.
 
@@ -81,10 +81,13 @@ When the log cannot be written, nothing runs.
 
 Relative paths land in the work folder (`<bmcp home>/work`; set `BMCP_WORK` to choose another).
 Allowed: that folder, bmcp's temp folder and the folder of the open .blend. Anything else —
-other folders, `..`, network or device paths, links that lead out — is refused. Files you import
-or open through bmcp lose their references to files outside those folders.
+other folders, `..`, network or device paths, links that lead out — is refused. A glTF whose
+buffers or images point outside those folders is refused; other files you import or open
+through bmcp lose their references to files outside them.
 
 bmcp home: `%LOCALAPPDATA%\bmcp` on Windows, `~/.local/state/bmcp` elsewhere, or `BMCP_HOME`.
+It holds the session keys: keep it in a folder only you can read (on Windows bmcp relies on
+the folder's permissions; never point `BMCP_HOME` at a shared folder).
 
 ## 5. Skills written for the community MCP
 
@@ -95,8 +98,8 @@ Python mode above.
 
 ## 6. Without a window
 
-`bmcp headless --blender <exe> [--py on|off]` starts a background Blender serving bmcp and
-stops it when bmcp ends (within 5 seconds, even in the middle of a call). `look` then renders
+`bmcp headless [--blender <exe>] [--py on|off] [file.blend]` starts a background Blender serving
+bmcp, with the add-on embedded in bmcp (`--addon <folder>` to use another copy), and stops it when bmcp ends (within 5 seconds, even in the middle of a call). `look` then renders
 with Workbench.
 
 ## 7. Known limits
@@ -105,4 +108,4 @@ with Workbench.
 - Linked libraries of a .blend inside the allowed folders may still point to their own files.
 - The width of the Ask dialog's lines is measured with Blender's default font at the current UI
   scale; a custom interface font may wrap differently (the full code stays in the text block).
-- Tested on Windows 11 with Blender 5.3.1; CI runs the non-Blender tests on Linux and Windows.
+- Needs Blender 5.0 or later. Tested on Windows 11 with Blender 5.3.1; CI runs the non-Blender tests on Linux and Windows.

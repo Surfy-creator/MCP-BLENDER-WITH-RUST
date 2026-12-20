@@ -30,14 +30,14 @@ output in total. Operations go in batches (`ops`), the details of each op are fe
 |---|---|
 | Arbitrary code from any local process (unauthenticated socket) | Loopback only, ephemeral port, mutual HMAC handshake bound to both nonces and roles; length-prefixed, capped frames; nothing runs before both sides prove the session key |
 | Code execution through a tool | `py` is **off by default**; off / ask / on is set only in Blender's add-on preferences, never over the socket; every call, refused ones included, is logged before it runs |
-| File read/write anywhere (path traversal, linked files) | Every path is resolved (symlinks, junctions) and confined to allowed folders; UNC, device and drive-relative paths refused; external references of loaded files are stripped |
-| Network exposure, telemetry, downloads | No HTTP, URL or telemetry code anywhere (checked by the gate) |
+| File read/write anywhere (path traversal, linked files) | Every path is resolved (symlinks, junctions) and confined to allowed folders; UNC, device and drive-relative paths refused; a glTF's buffers and images must sit in allowed folders too; other external references of loaded files are stripped |
+| Network exposure, telemetry, downloads | No HTTP, URL or telemetry code in bmcp or the extension (checked by the gate) |
 
 The threat model is in [docs/02](docs/02_Specification_v1.md).
 
 ## Install
 
-Requires Blender 4.2 or later (tested on 5.3.1) and, to build, Rust 1.88+.
+Requires Blender 5.0 or later (tested on 5.3.1) and, to build, Rust 1.88+.
 
 ```sh
 cargo build --release              # target/release/bmcp(.exe)
@@ -65,17 +65,18 @@ Python mode.
 skills written against them (2,731 B of definitions).
 
 The CLI gives the same output: `bmcp scene`, `bmcp ops '{"ops":[["add",{"type":"cube"}]]}'`,
-`bmcp help '{"op":"mat"}'`. `bmcp headless --blender <exe> [--py on]` serves a background Blender that ends
-with bmcp.
+`bmcp help '{"op":"mat"}'`. `bmcp headless [--blender <exe>] [--py on]` serves a background Blender (with
+the add-on embedded in bmcp) that ends with bmcp.
 
 ## Python (`py`)
 
 Off by default. In Blender: *Edit › Preferences › Add-ons › bmcp › Python*:
 
 - **Off** — every call is refused.
-- **Ask** — each call opens a dialog showing the whole code (wrapped, invisible characters
-  spelled out); it runs only after you tick *I have read all of it* and click *Run*. Enter alone
-  refuses. A refusal blocks new requests for 10 s.
+- **Ask** — each call opens a dialog showing the whole code (wrapped, invisible and look-alike
+  characters spelled out); it runs only after you tick *I have read all of it* and click *Run*.
+  Enter alone refuses. A refusal blocks new requests for 10 s. The log is never saved into
+  your .blend files.
 - **On** — runs every call with your rights. Only for sessions you trust.
 
 The record is `py-log.txt` in bmcp's folder (`%LOCALAPPDATA%\bmcp` on Windows,
@@ -90,7 +91,7 @@ the work folder, bmcp's temp folder and the folder of the open .blend. Everythin
 
 `BLENDER_EXE=<blender> bash scripts/gate.sh` runs the whole gate: fmt, clippy, Rust tests,
 add-on tests inside Blender, Blender integration tests, cargo audit and the no-egress check.
-CI runs it on Linux and Windows. Layout and rules: [CLAUDE.md](CLAUDE.md). User guide:
+CI runs it on Linux and Windows, without the steps that need Blender. Layout and rules: [CLAUDE.md](CLAUDE.md). User guide:
 [docs/05](docs/05_User-guide_v1.md). Delivery dossier: [dossier/](dossier/README.md).
 
 ## Licenses

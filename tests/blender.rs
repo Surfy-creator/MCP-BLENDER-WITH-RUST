@@ -69,7 +69,7 @@ impl Home {
             .args(["headless", "--py", py])
             .env("BMCP_HOME", &self.dir)
             .env("BLENDER_EXE", blender_exe())
-            .env("BMCP_ADDON_PARENT", addon_parent())
+            .env_remove("BMCP_ADDON_PARENT") // the add-on embedded in the binary, as users get it
             .stdout(Stdio::null())
             .spawn()
             .expect("start bmcp headless");

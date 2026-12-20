@@ -62,7 +62,7 @@ class FilesTest(SceneTest):
         self.refused(["import", {"path": "missing.glb"}])
         self.refused(["import", {"path": self.secret_png()}])
 
-    def test_gltf_uri_outside_is_unlinked(self):
+    def test_gltf_image_uri_outside_is_refused(self):
         secret = self.secret_png()
         batch(["export", {"path": "m.gltf", "names": ["Cube"]}])
         gltf_path = os.path.join(self.work, "m.gltf")
@@ -74,8 +74,8 @@ class FilesTest(SceneTest):
         doc["meshes"][0]["primitives"][0]["material"] = 0
         with open(gltf_path, "w") as f:
             json.dump(doc, f)
-        out = batch(["import", {"path": "m.gltf"}])
-        self.assertIn("1 outside files unlinked", out)
+        with self.assertRaises(BatchError):  # refused before the importer reads anything
+            batch(["import", {"path": "m.gltf"}])
         self.assertFalse(any(os.path.basename(i.filepath) == "secret.png" for i in bpy.data.images))
 
     def test_obj_mtl_map_outside_is_unlinked(self):
@@ -297,3 +297,48 @@ class FilesTest(SceneTest):
             with self.assertRaises(BatchError, msg=args):
                 batch(["tex", args])
         self.assertFalse(any(n.type == "TEX_IMAGE" for n in bpy.data.materials["Wood"].node_tree.nodes))
+
+    def gltf(self, name, uri):
+        """A one-triangle glTF whose buffer is the file `uri` (36 bytes written beside it)."""
+        doc = {"asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
+               "nodes": [{"mesh": 0, "name": "Leak"}],
+               "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+               "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3,
+                              "type": "VEC3", "min": [0, 0, 0], "max": [7, 7, 0]}],
+               "bufferViews": [{"buffer": 0, "byteLength": 36}],
+               "buffers": [{"byteLength": 36, "uri": uri}]}
+        os.makedirs(self.work, exist_ok=True)
+        with open(os.path.join(self.work, name), "w") as f:
+            json.dump(doc, f)
+        return doc
+
+    def test_gltf_buffer_inside_the_roots_imports(self):
+        self.gltf("ok.gltf", "tri.bin")
+        with open(os.path.join(self.work, "tri.bin"), "wb") as f:
+            f.write(bytes(36))
+        self.assertIn("1 objects: Leak", str(batch(["import", {"path": "ok.gltf"}])))
+
+    def test_gltf_buffer_outside_the_roots_is_refused(self):
+        with open(os.path.join(self.outside, "secret.bin"), "wb") as f:
+            f.write(bytes(range(36)))
+        for uri in ("../../outside/secret.bin", "..%2F..%2Foutside%2Fsecret.bin",
+                    os.path.join(self.outside, "secret.bin"), "file:///etc/passwd"):
+            self.gltf("leak.gltf", uri)
+            with self.assertRaises(BatchError, msg=uri):
+                batch(["import", {"path": "leak.gltf"}])
+            self.assertNotIn("Leak", bpy.data.objects, uri)
+
+    def test_glb_json_chunk_is_checked_too(self):
+        with open(os.path.join(self.outside, "secret.bin"), "wb") as f:
+            f.write(bytes(36))
+        doc = self.gltf("unused.gltf", "../../outside/secret.bin")
+        js = json.dumps(doc).encode()
+        js += b" " * (-len(js) % 4)
+        glb = b"glTF" + (2).to_bytes(4, "little") + (12 + 8 + len(js)).to_bytes(4, "little")
+        glb += len(js).to_bytes(4, "little") + b"JSON" + js
+        with open(os.path.join(self.work, "leak.glb"), "wb") as f:
+            f.write(glb)
+        with self.assertRaises(BatchError):
+            batch(["import", {"path": "leak.glb"}])
+        self.assertNotIn("Leak", bpy.data.objects)
+
