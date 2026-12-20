@@ -84,7 +84,8 @@ Allowed: that folder, bmcp's temp folder and the folder of the open .blend. Anyt
 other folders, `..`, network or device paths, links that lead out — is refused. A glTF whose
 buffers or images point outside those folders is refused. An OBJ is imported with only the
 material files (`mtllib`, and the .mtl named like the OBJ) that bmcp finds inside those folders:
-one outside them, hard-linked from elsewhere or naming a network texture is refused; one that
+one outside them, hard-linked from elsewhere or naming a network texture is refused;
+names with control characters (a newline, a tab) are refused too; one that
 does not exist is skipped. Other files you import or open through bmcp lose their references to
 files outside them (for an FBX, only after Blender has loaded it: prefer glTF or OBJ from
 untrusted sources).

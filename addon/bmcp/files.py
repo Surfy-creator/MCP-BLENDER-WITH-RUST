@@ -279,6 +279,7 @@ def _check_gltf_uris(p):
 _CONTINUATION = re.compile(rb"\\[\x00-\x09\x0b-\x20]*\Z")
 _PATH_MAX = 1024  # Blender's FILE_MAX
 _NETWORK = re.compile(rb"[\\/]{2}")  # \\host\share, //host, \\.\device, \\?\UNC
+_NOISE = re.compile(rb"[\x00-\x20\"']")  # quotes and white space, dropped before that search
 
 
 def _obj_lines(data):
@@ -323,7 +324,7 @@ def _material_file(folder, raw):
     with open(real, "rb") as f:
         for line in f.read().split(b"\n"):
             line = line.lstrip(bytes(range(33)))
-            if line and not line.startswith(b"#") and _NETWORK.search(line):
+            if line and not line.startswith(b"#") and _NETWORK.search(_NOISE.sub(b"", line)):
                 raise ValueError(f"refused: {_short(real)} names a network or device path")
     return real
 

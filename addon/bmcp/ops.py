@@ -126,7 +126,16 @@ def want(args, key, kind, default=REQUIRED):
     ok = _is_num(v) if kind == "num" else isinstance(v, _KINDS[kind])
     if not ok or (kind == "int" and isinstance(v, bool)):
         raise ValueError(f"{key} must be {kind}")
+    if kind == "str":
+        no_controls(key, v)
     return v
+
+
+def no_controls(key, v):
+    """Names and paths never hold control characters: a newline in a name would become a line of
+    its own in files Blender writes (an exported .mtl) and later reads back."""
+    if any(c < " " or c == "\x7f" for c in v):
+        raise ValueError(f"{key} must not contain control characters")
 
 
 def _is_num(v):

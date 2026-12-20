@@ -428,7 +428,13 @@ class FilesTest(SceneTest):
 
     def test_obj_mtl_naming_a_network_texture_is_refused(self):
         os.makedirs(self.work, exist_ok=True)
-        for tex in ("\\\\192.0.2.1\\share\\t.png", "//192.0.2.1/share/t.png", "-s 1 1 1 \\\\.\\NUL"):
+        for tex in (
+            "\\\\192.0.2.1\\share\\t.png",
+            "//192.0.2.1/share/t.png",
+            "-s 1 1 1 \\\\.\\NUL",
+            '\\"\\192.0.2.1\\share\\t.png',  # a quote between the separators
+            "/ /192.0.2.1/share/t.png",
+        ):
             with open(os.path.join(self.work, "m.mtl"), "w") as f:
                 f.write(f"newmtl M\nKd 0.11 0.22 0.33\nmap_Kd {tex}\n")
             self.obj("m.mtl")
@@ -466,3 +472,15 @@ class FilesTest(SceneTest):
             self.skipTest("no symlink privilege")
         with self.assertRaises(BatchError):
             batch(["import", {"path": "o.obj"}])
+
+    def test_names_with_control_characters_are_refused(self):
+        for op in (
+            ["mat", {"name": "M\nmap_Kd x.png"}],
+            ["add", {"type": "cube", "name": "C\r"}],
+        ):
+            with self.assertRaises(BatchError, msg=op):
+                batch(op)
+        batch(["add", {"type": "cube", "name": "Box"}])
+        with self.assertRaises(BatchError):
+            batch(["prop", {"path": "objects.Box.name", "value": "a\nb"}])
+        self.assertIn("Box", bpy.data.objects)
