@@ -5,6 +5,7 @@ import os
 
 import bpy
 from bmcp import pyexec
+from bmcp.server import BatchError
 from helpers import SceneTest, batch, call
 
 
@@ -37,7 +38,7 @@ class PyTest(SceneTest):
 
     def test_mode_is_not_reachable_from_requests(self):
         for path in ("preferences.addons", "window_manager.windows"):
-            with self.assertRaises(Exception):
+            with self.assertRaises(BatchError):
                 batch(["prop", {"on": "@scene", "path": path + ".x", "value": 1}])
 
     def test_on_returns_result_stdout_and_errors_with_line(self):

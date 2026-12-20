@@ -404,7 +404,11 @@ fn headless_blender_dies_with_bmcp() {
     parent.kill().expect("kill bmcp");
     let _ = parent.wait();
     let deadline = Instant::now() + Duration::from_secs(15);
-    while home.sessions().join(format!("{}.json", session.pid)).exists() {
+    while home
+        .sessions()
+        .join(format!("{}.json", session.pid))
+        .exists()
+    {
         assert!(Instant::now() < deadline, "Blender outlived bmcp");
         std::thread::sleep(Duration::from_millis(200));
     }
