@@ -133,10 +133,13 @@ def register():
     for cls in CLASSES:
         bpy.utils.register_class(cls)
     bpy.app.handlers.load_pre.append(pyexec.on_load)
+    bpy.app.handlers.load_post.append(pyexec.on_load_post)
 
 
 def unregister():
     if pyexec.on_load in bpy.app.handlers.load_pre:
         bpy.app.handlers.load_pre.remove(pyexec.on_load)
+    if pyexec.on_load_post in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.remove(pyexec.on_load_post)
     for cls in reversed(CLASSES):
         bpy.utils.unregister_class(cls)

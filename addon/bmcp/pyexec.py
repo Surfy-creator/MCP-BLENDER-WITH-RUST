@@ -29,6 +29,7 @@ COOLDOWN = 10.0  # seconds after the user refuses during which new ask calls are
 OFF = "py is off: turn it on in Blender > Preferences > Add-ons > bmcp (never over the socket)"
 _pending = {}  # the one call waiting for the user's answer in ask mode
 _refused_at = [0.0]
+_last = [""]  # last line written to the record: what the panel shows, whatever a .blend carries
 
 
 class PyError(BatchError):
@@ -120,6 +121,7 @@ def audit(current, decision, code):
         os.replace(path, path + ".old")
     with open(path, "a", encoding="utf-8") as f:
         f.write(line + "\n")
+    _last[0] = line
     _mirror(path)
 
 
@@ -140,8 +142,7 @@ def _text(name):
 
 
 def last_log_line():
-    text = bpy.data.texts.get(LOG_TEXT)
-    return next((ln.body for ln in reversed(text.lines) if ln.body), "") if text else ""
+    return _last[0]
 
 
 # -- ask: the user decides in a dialog -----------------------------------------------------
@@ -190,18 +191,29 @@ def answer(accepted, why="refused by the user"):
     if not call.resume():
         audit("ask", "too late (client gave up)", code)
         return "too late: bmcp stopped waiting; nothing ran"
+    try:
+        audit("ask", "run" if accepted else why, code)
+    except OSError as e:  # no record, no run; and the client must hear it
+        call.finish(err=f"not run: the py log could not be written ({e.strerror})")
+        return "not run: log not writable"
     if not accepted:
-        audit("ask", why, code)
         if why == "refused by the user":
             _refused_at[0] = time.monotonic()
         call.finish(err=f"not run: {why}")
         return why
-    audit("ask", "run", code)
     try:
         call.finish(ok=run(code))
     except PyError as e:
         call.finish(err=short_error(e))
     return "ran"
+
+
+@bpy.app.handlers.persistent
+def on_load_post(*_args):
+    """An opened .blend may carry its own `bmcp-py-log`: show the record instead."""
+    path = log_path()
+    if os.path.exists(path):
+        _mirror(path)
 
 
 @bpy.app.handlers.persistent

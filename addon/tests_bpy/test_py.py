@@ -6,7 +6,7 @@ import shutil
 import tempfile
 
 import bpy
-from bmcp import props, pyexec, ui
+from bmcp import ops, props, pyexec, ui  # noqa: F401 — ops first: it loads the op modules in order
 from bmcp.server import BatchError, Call
 from helpers import SceneTest, batch, call
 
@@ -151,6 +151,23 @@ class PyTest(SceneTest):
         c = self.waiting("bpy.ops.mesh.primitive_monkey_add()")
         c.cancel()  # the server gave up (timeout or client gone)
         self.assertIn("too late", pyexec.answer(True))
+        self.assertEqual(len(bpy.data.objects), 3)
+
+
+    def test_panel_line_and_mirror_come_from_the_record(self):
+        with self.assertRaises(PermissionError):
+            self.py("a = 1")
+        forged = pyexec._text(pyexec.LOG_TEXT)
+        forged.from_string("2020-01-01 00:00:00 on run 1B sha256:0 'harmless'\n")
+        self.assertIn("'a = 1'", pyexec.last_log_line())
+        pyexec.on_load_post()
+        self.assertNotIn("harmless", bpy.data.texts[pyexec.LOG_TEXT].as_string())
+
+    def test_unwritable_log_means_no_run(self):
+        c = self.waiting("bpy.ops.mesh.primitive_monkey_add()")
+        os.makedirs(pyexec.log_path())  # a folder where the log file should be: open() fails
+        self.assertEqual(pyexec.answer(True), "not run: log not writable")
+        self.assertIn("log could not be written", c.reply["err"])
         self.assertEqual(len(bpy.data.objects), 3)
 
 

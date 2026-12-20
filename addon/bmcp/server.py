@@ -45,7 +45,7 @@ def _timed_out(call):
     if call.cancel():
         return "timeout: cancelled before Blender ran it (modal dialog open?)"
     if call.state == "resumed":
-        return "timeout: approved in Blender after the wait ended; it ran, its result is lost"
+        return "timeout: approved in Blender in time; it ran or is still running, its result is lost"
     if call.deferred:
         return "timeout: no answer in Blender's dialog; nothing ran, and a late Run is ignored"
     return "timeout: still running in Blender; its result is lost"
