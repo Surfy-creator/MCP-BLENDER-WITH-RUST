@@ -95,17 +95,12 @@ fn run_headless(args: &[String]) -> Result<(), String> {
         }
     }
     let blender = install::find_blender(blender.as_deref())?.path;
-    // Without --addon: the add-on embedded in this binary, staged in a fresh folder.
-    let staged = match addon {
-        Some(_) => None,
-        None => Some(install::stage_addon()?),
+    // Without --addon: the add-on embedded in this binary, in bmcp's own folder.
+    let addon = match addon {
+        Some(a) => a,
+        None => install::stage_addon()?,
     };
-    let addon = addon.or(staged.clone()).expect("one of them is set");
-    let done = serve(&blender, &addon, blend.as_deref(), py);
-    if let Some(dir) = staged {
-        let _ = std::fs::remove_dir_all(dir);
-    }
-    done
+    serve(&blender, &addon, blend.as_deref(), py)
 }
 
 fn serve(blender: &Path, addon: &Path, blend: Option<&Path>, py: &str) -> Result<(), String> {

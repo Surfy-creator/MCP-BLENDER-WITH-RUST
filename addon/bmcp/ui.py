@@ -131,8 +131,7 @@ class BMCP_PT_panel(bpy.types.Panel):
 CLASSES = (Preferences, BMCP_OT_py_confirm, BMCP_PT_panel)
 
 
-HANDLERS = (("load_pre", pyexec.on_load), ("load_post", pyexec.on_load_post),
-            ("save_pre", pyexec.on_save_pre), ("save_post", pyexec.on_save_post))
+HANDLERS = (("load_pre", pyexec.on_load), ("load_post", pyexec.on_load_post))
 
 
 def register():
@@ -140,11 +139,13 @@ def register():
         bpy.utils.register_class(cls)
     for kind, fn in HANDLERS:
         getattr(bpy.app.handlers, kind).append(fn)
+    pyexec.keep_log_out_of_saves()
 
 
 def unregister():
     for kind, fn in HANDLERS:
         if fn in getattr(bpy.app.handlers, kind):
             getattr(bpy.app.handlers, kind).remove(fn)
+    pyexec.keep_log_out_of_saves(on=False)
     for cls in reversed(CLASSES):
         bpy.utils.unregister_class(cls)

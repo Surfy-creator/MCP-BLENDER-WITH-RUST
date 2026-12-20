@@ -255,15 +255,23 @@ def open_(args):
 
 def _check_gltf_uris(p):
     """A glTF's buffers and images are read by the importer before anything can be scrubbed:
-    each file they name must sit under the allowed folders (embedded `data:` URIs are fine)."""
-    for item in [*(_gltf_json(p).get("buffers") or []), *(_gltf_json(p).get("images") or [])]:
+    each file they name must sit under the allowed folders. The path is worked out the way
+    Blender's importer does it (io_scene_gltf2: load_uri, uri_to_path), so both see one file."""
+    doc = _gltf_json(p)
+    for item in [*(doc.get("buffers") or []), *(doc.get("images") or [])]:
         uri = item.get("uri") if isinstance(item, dict) else None
-        if not isinstance(uri, str) or uri.startswith("data:"):
-            continue
-        if re.match(r"^[A-Za-z][A-Za-z0-9+.-]+:", uri):  # file:, http: ... (not a drive letter)
-            raise paths.PathError(f"glTF uri {uri[:40]!r}: only relative paths or data: URIs")
-        name = re.sub(rb"%([0-9A-Fa-f]{2})", lambda m: bytes([int(m[1], 16)]), uri.encode())
-        confine(os.path.join(os.path.dirname(p), name.decode("utf-8", "replace")))
+        if not isinstance(uri, str) or (uri.startswith("data:") and ";base64," in uri):
+            continue  # embedded: the importer decodes it and opens no file
+        if re.match(r"^[A-Za-z][A-Za-z0-9+.-]+:", uri):  # data: without base64, file:, http:...
+            raise paths.PathError(f"glTF uri {uri[:40]!r}: only relative paths or base64 data")
+        confine(os.path.join(os.path.dirname(p), _uri_to_path(uri)))
+
+
+def _uri_to_path(uri):
+    """Blender's io_scene_gltf2 uri_to_path: backslashes as slashes, percent-decoded, normpath."""
+    raw = uri.replace("\\", "/").encode()
+    raw = re.sub(rb"%([0-9A-Fa-f]{2})", lambda m: bytes([int(m[1], 16)]), raw)
+    return os.path.normpath(raw.decode("utf-8", "replace"))
 
 
 def _gltf_json(p):

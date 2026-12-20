@@ -193,19 +193,23 @@ fn fresh_dir() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
-/// A fresh folder holding the embedded add-on as `bmcp/` (for `bmcp headless`); the caller
-/// removes it.
+/// `<bmcp home>/addon`, holding the embedded add-on as `bmcp/` (for `bmcp headless`): one
+/// folder per user that is reused, so a killed headless leaves nothing behind. A file is
+/// rewritten only when it differs, so a running headless never sees it change under it.
 pub fn stage_addon() -> Result<PathBuf, String> {
-    let stage = fresh_dir()?;
-    write_addon(&stage.join("bmcp"))?;
-    Ok(stage)
+    let parent = bmcp_home().join("addon");
+    write_addon(&parent.join("bmcp"))?;
+    Ok(parent)
 }
 
 fn write_addon(src: &Path) -> Result<(), String> {
     let io = |what: &Path, e: std::io::Error| format!("{}: {e}", what.display());
-    fs::create_dir(src).map_err(|e| io(src, e))?;
+    fs::create_dir_all(src).map_err(|e| io(src, e))?;
     for (name, text) in FILES {
-        fs::write(src.join(name), text).map_err(|e| io(src, e))?;
+        let path = src.join(name);
+        if fs::read_to_string(&path).ok().as_deref() != Some(text) {
+            fs::write(&path, text).map_err(|e| io(&path, e))?;
+        }
     }
     Ok(())
 }
@@ -567,6 +571,9 @@ mod tests {
             "--command extension install-file -r user_default --enable d/b.zip"
         );
         assert_eq!(s[2].2.as_deref(), Some("installed \"bmcp\""));
+        let enable = args(3).into_string().unwrap();
+        assert!(enable.starts_with("--background --disable-autoexec --python-expr "));
+        assert_eq!(s[3].2.as_deref(), Some("bmcp-enabled=1"));
     }
 
     #[test]

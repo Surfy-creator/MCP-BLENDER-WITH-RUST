@@ -194,9 +194,8 @@ class PyTest(SceneTest):
         with self.assertRaises(PermissionError):
             self.py("secret_project = 1")
         self.assertIn(pyexec.LOG_TEXT, bpy.data.texts)
-        for kind, fn in ui.HANDLERS:  # what ui.register() adds in the GUI
-            getattr(bpy.app.handlers, kind).append(fn)
-            self.addCleanup(getattr(bpy.app.handlers, kind).remove, fn)
+        pyexec.keep_log_out_of_saves()  # what ui.register() and serve_blocking() both call
+        self.addCleanup(pyexec.keep_log_out_of_saves, on=False)
         path = os.path.join(os.environ["BMCP_HOME"], "shared.blend")
         bpy.ops.wm.save_as_mainfile(filepath=path, copy=True)
         with bpy.data.libraries.load(path) as (src, _):

@@ -68,6 +68,9 @@ def unregister():
 
 
 def serve_blocking():
+    from . import pyexec
+
+    pyexec.keep_log_out_of_saves()
     _start()
     if os.environ.get("BMCP_WATCH_STDIN") == "1":  # set by `bmcp headless`, which holds the pipe
         import sys

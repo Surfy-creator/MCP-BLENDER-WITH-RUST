@@ -29,8 +29,9 @@ COOLDOWN = 10.0  # seconds after the user refuses during which new ask calls are
 OFF = "py is off: turn it on in Blender > Preferences > Add-ons > bmcp (never over the socket)"
 _pending = {}  # the one call waiting for the user's answer in ask mode
 _refused_at = [0.0]
-_last = [""]
-_mirrored = [False]  # a mirror existed when the save began  # last line written to the record: what the panel shows, whatever a .blend carries
+_last = [""]  # last line written to the record: what the panel shows, whatever a .blend carries
+_mirrored = [False]  # a mirror existed when the save began
+SAVE_HANDLERS = (("save_pre", "on_save_pre"), ("save_post", "on_save_post"))
 
 
 class PyError(BatchError):
@@ -243,3 +244,13 @@ def on_load(*_args):
     """A file load closes the dialog: not the user's refusal, and the code must not run."""
     if _pending:
         answer(False, why="cancelled: a file was opened")
+
+
+def keep_log_out_of_saves(on=True):
+    """GUI and headless alike: no saved .blend carries the log mirror."""
+    for kind, name in SAVE_HANDLERS:
+        handlers, fn = getattr(bpy.app.handlers, kind), globals()[name]
+        if fn in handlers:
+            handlers.remove(fn)
+        if on:
+            handlers.append(fn)

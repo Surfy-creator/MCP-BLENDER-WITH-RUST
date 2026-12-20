@@ -322,7 +322,9 @@ class FilesTest(SceneTest):
         with open(os.path.join(self.outside, "secret.bin"), "wb") as f:
             f.write(bytes(range(36)))
         for uri in ("../../outside/secret.bin", "..%2F..%2Foutside%2Fsecret.bin",
-                    os.path.join(self.outside, "secret.bin"), "file:///etc/passwd"):
+                    "..\\..\\outside\\secret.bin", os.path.join(self.outside, "secret.bin"),
+                    "file:///etc/passwd", "data:x/../../../outside/secret.bin",
+                    "data:application/octet-stream/../../../outside/secret.bin"):
             self.gltf("leak.gltf", uri)
             with self.assertRaises(BatchError, msg=uri):
                 batch(["import", {"path": "leak.gltf"}])
@@ -341,4 +343,21 @@ class FilesTest(SceneTest):
         with self.assertRaises(BatchError):
             batch(["import", {"path": "leak.glb"}])
         self.assertNotIn("Leak", bpy.data.objects)
+
+    def test_gltf_data_image_without_base64_is_refused(self):
+        with open(os.path.join(self.outside, "secret.txt"), "w") as f:
+            f.write("TOPSECRET")
+        doc = self.gltf("img.gltf", "tri.bin")
+        with open(os.path.join(self.work, "tri.bin"), "wb") as f:
+            f.write(bytes(36))
+        doc["images"] = [{"uri": "data:x/../../../outside/secret.txt", "name": "LeakImg"}]
+        with open(os.path.join(self.work, "img.gltf"), "w") as f:
+            json.dump(doc, f)
+        with self.assertRaises(BatchError):
+            batch(["import", {"path": "img.gltf"}])
+        self.assertNotIn("LeakImg", bpy.data.images)
+
+    def test_gltf_base64_data_is_embedded_and_imports(self):
+        self.gltf("emb.gltf", "data:application/octet-stream;base64," + "A" * 48)
+        self.assertIn("1 objects: Leak", str(batch(["import", {"path": "emb.gltf"}])))
 

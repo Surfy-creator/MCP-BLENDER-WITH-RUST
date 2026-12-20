@@ -407,6 +407,28 @@ fn reference_scenario_bytes() {
     assert!(total <= 3000, "T4 {total} bytes");
 }
 
+/// A .blend saved by a headless Blender never carries the py log mirror (`serve_blocking` sets
+/// the save handlers, not only the GUI).
+#[test]
+#[ignore = "needs Blender: set BLENDER_EXE"]
+fn headless_save_keeps_the_py_log_out() {
+    let mut home = Home::new("logsave");
+    let (_pid, session) = home.spawn_bmcp("on");
+    let mut c = Client::connect(&session).unwrap();
+    let mirrored = c.call("py", json!({"code": "result = 'bmcp-py-log' in D.texts"}));
+    assert_eq!(mirrored.unwrap(), true); // the session has a mirror that could leak
+    c.call("batch", json!({"ops": [["save", {"path": "t.blend"}]]}))
+        .unwrap();
+    let saved = c
+        .call(
+            "py",
+            json!({"code": "import os\np = os.path.join(os.environ['BMCP_HOME'], 'work', 't.blend')\n\
+                with bpy.data.libraries.load(p) as (src, _):\n    result = sorted(src.texts)"}),
+        )
+        .unwrap();
+    assert_eq!(saved, json!([]), "texts in the saved file: {saved}");
+}
+
 /// A 1x1 wood-brown PNG, enough for an image texture.
 fn write_png(path: &Path) {
     const PNG: [u8; 69] = [

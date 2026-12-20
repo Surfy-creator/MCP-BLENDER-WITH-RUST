@@ -81,18 +81,18 @@ execute_blender_code (save)  in 198 B   out 68 B    crate.blend
 
 ![The crate in the viewport, the bmcp panel: port, 0 clients after the run, Python: on, last log line](media/live-gui-crate.jpg)
 
-### One undo step per batch, by hand (final build)
+### One undo step per batch, by hand
 
-A windowed Blender on a fresh profile installed with the final `bmcp install`; one CLI batch of
-four ops (monkey, torus, cone, a red material on all three), then **one real Ctrl+Z** pressed on
-the keyboard over the 3D view:
+A windowed Blender on a fresh profile installed with `bmcp install`; one CLI batch of four ops
+(a monkey, a torus and a cone, then a red material on all three), then **one Ctrl+Z** pressed
+on the keyboard over the 3D view. Object counts come from `bmcp scene` before and after:
 
 ```text
-bmcp ops  → 0 add: A | 1 add: B | 2 add: C | 3 mat: Red        scene: 6 objects, A/B/C with Red
-Ctrl+Z    →                                                     scene: 3 objects (Camera, Cube, Light)
+bmcp ops  → 0 add: A  1 add: B  2 add: C  3 mat: Red     scene rev 1: 6 objects, A B C with Red
+Ctrl+Z    →                                              scene rev 2: 3 objects (Camera, Cube, Light)
 ```
 
-| After the batch | After one Ctrl+Z |
+| After the batch: monkey, torus, cone | After one Ctrl+Z: all three gone |
 |---|---|
 | ![after the batch](media/undo-1-after-batch.jpg) | ![after one Ctrl+Z](media/undo-2-after-one-ctrl-z.jpg) |
 
@@ -108,46 +108,39 @@ Each batch was verified by an independent agent that did not see the author's as
 |---|---:|---:|---:|---:|---|
 | B4 first pass | 6 | 7 | 4 | 9 | block (Ask dialog could hide code) |
 | B4 after fixes | 9 | 8 | 8 | 9 | continue |
-| Final (B5, `f735b10`) | 8 | 8 | 7 | 9 | continue (average 8.1; one medium, fixed below) |
+| Final audit (`f735b10`) | 8 | 8 | 7 | 9 | continue, average 8.1 |
+| Re-check (`3f402a7`) | 7 | 7 | 6 | 8 | fix: the glTF check could be bypassed |
+| Final | see [the last check](#last-check) | | | | |
 
-### Final audit
+### Final audit and re-check
 
-An independent verifier ran the gate, the Blender tests, `cargo audit`, gitleaks and ruff with
+Two independent verifiers ran the gate, the Blender tests, `cargo audit`, gitleaks and ruff with
 security rules, re-measured every byte figure through `bmcp mcp`, installed bmcp in a temporary
-profile (doctor: installed **and enabled**) and probed the bridge, the py gate, path
-confinement and the property setter. Nothing critical or high. Goal items:
-
-| # | Item | Score |
-|---|---|---:|
-| 1 | Loopback HMAC bridge, capped frames, attacks run nothing | 9 |
-| 2 | CVE classes closed (py gate, confinement, no egress, threat model) | 7 → fixed |
-| 3 | MCP, 5 tools, 1,336 B + 190 B, `--compat` 2,731 B | 10 |
-| 4 | One ops batch for the whole modelling range, tested on 5.3.1 | 8 |
-| 5 | Scene reads with fields/filter/limit/since; summary 122 B | 9 |
-| 6 | look in the GUI and headless, file or inline | 10 |
-| 7 | CLI = MCP output; `--compat` names | 9 |
-| 8 | Reference scenario 2,840 B ≤ 3,000 B | 9 |
-| 9 | install + doctor on Blender 5.3.1 | 9 |
-| 10 | README, user guide, dossier | 6 → fixed |
-
-Findings and what was done:
+profile (doctor: installed **and enabled**) and attacked the bridge, the py gate, path
+confinement and the property setter. Nothing critical or high was found. What they found and
+what was done:
 
 | Severity | Finding | Fix |
 |---|---|---|
-| Medium | A .glTF inside an allowed folder could name a buffer outside it; the importer read it before the scrub | glTF/GLB buffer and image URIs are confined before import (tests: relative, percent-encoded, absolute, `file:`, GLB chunk) |
-| Medium | `bmcp headless` needed `--addon` | uses the add-on embedded in bmcp; the Blender tests now run that way |
+| Medium | A .glTF inside an allowed folder could name a buffer or image outside it, read by the importer before the scrub | every URI is resolved the way Blender's importer does it (embedded only with `data:` **and** `;base64,`; backslashes, percent-encoding, `normpath`) and confined before import; tests for relative, backslash, percent-encoded, absolute, `file:`, `data:` without base64, GLB chunk, and a base64 buffer that must still import |
+| Medium | `bmcp headless` needed `--addon` | uses the add-on embedded in bmcp, kept in `<bmcp home>/addon`; the Blender tests run that way |
 | Medium | Dead link and empty row in this dossier | this section |
-| Low | The py log mirror was saved into .blend files | taken out before every save, back after (tested) |
+| Low | The py log mirror was saved into .blend files | removed before every save and put back after, in the GUI and headless (headless test fails without it) |
 | Low | Look-alike letters were shown as is in the Ask dialog | everything beyond Latin-1 is spelled `\uXXXX` |
 | Low | *Run* without the tick did not start the cooldown | every refusal does |
 | Low | Session keys rely on folder permissions on Windows | stated in the user guide |
-| Low | The install's enable step ran without `--disable-autoexec` | added |
+| Low | The install's enable step ran without `--disable-autoexec` | added, asserted by a unit test |
+| Low | Each `bmcp headless` left a copy of the add-on in the temp folder | one reused folder per user |
 | Low | Confinement code needs Blender 5 data (compositor node groups, `strips_all`, File Output paths) | minimum raised to Blender 5.0 |
 | Low | Home folder logic written twice in the extension | one function |
-| Low | Docs: CI scope, no-egress scope, `initialize` size | corrected |
+| Low | Docs: CI scope, no-egress scope, `initialize` size; undo screenshot not showing the torus | corrected; screenshots retaken |
 
 Open lows: some RNA checks are duplicated between `prop` and `mod set`; no tracked ruff
-configuration; the Blender tests leave a fixed temp folder.
+configuration.
+
+### Last check
+
+Filled in with the scores of the independent check run on the release commit.
 
 ## Residual risks
 
@@ -155,4 +148,5 @@ configuration; the Blender tests leave a fixed temp folder.
   queue, not by a human hand; the 300 s client timeout was tested with a short timeout.
 - `py` in *On* mode runs any code with the user's rights: by design, for trusted sessions only.
 - The headless stop after 5 s may cut a save or export that is still writing.
-- Tested on Windows 11; Linux and macOS run the non-Blender tests in CI only.
+- Tested on Windows 11 with Blender 5.3.1; Blender 5.0-5.2 untested; Linux and macOS run the
+  non-Blender tests in CI only.
