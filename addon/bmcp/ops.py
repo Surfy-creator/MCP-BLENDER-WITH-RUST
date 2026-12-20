@@ -78,11 +78,11 @@ def batch(args, server):
     finally:
         if out:
             bpy.context.view_layer.update()  # world matrices and bounds current for reads
-            _undo_step(f"bmcp: {len(out)} ops")
+            undo_step(f"bmcp: {len(out)} ops")
     return "\n".join(out)
 
 
-def _undo_step(message):
+def undo_step(message):
     """One undo step for the batch. After a file load from a timer the context has no window:
     give it the window's; if Blender still refuses, the load has just reset the history anyway."""
     with bpy.context.temp_override(**gui_override()):
@@ -154,4 +154,4 @@ def gui_override():
 
 
 # Op modules register themselves on import.
-from . import edits, files, props, scene  # noqa: F401
+from . import edits, files, props, pyexec, scene  # noqa: F401

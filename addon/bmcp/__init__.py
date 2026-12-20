@@ -9,6 +9,7 @@ import os
 from .server import Server
 
 _server = None
+STOP_GRACE = 5.0  # seconds a headless Blender gets to finish its call once bmcp is gone
 
 
 def session_dir():
@@ -51,6 +52,9 @@ def register():
 
     if bpy.app.background:
         return  # headless scripts serve only when they call serve_blocking() themselves
+    from . import ui
+
+    ui.register()
     _start()
     bpy.app.timers.register(_tick, persistent=True)
 
@@ -61,10 +65,29 @@ def unregister():
     if bpy.app.timers.is_registered(_tick):
         bpy.app.timers.unregister(_tick)
     _stop()
+    if not bpy.app.background:
+        from . import ui
+
+        ui.unregister()
 
 
 def serve_blocking():
     _start()
+    if os.environ.get("BMCP_WATCH_STDIN") == "1":  # set by `bmcp headless`, which holds the pipe
+        import sys
+        import threading
+        import time
+
+        server = _server
+
+        def watch():
+            sys.stdin.buffer.read()  # returns at EOF: the bmcp that started us is gone
+            server.request_stop()
+            time.sleep(STOP_GRACE)  # still here: a call is running (maybe forever); end anyway
+            server.close()
+            os._exit(0)
+
+        threading.Thread(target=watch, daemon=True).start()
     try:
         _server.serve_forever()
     finally:

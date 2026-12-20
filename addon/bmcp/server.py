@@ -8,6 +8,7 @@ import json
 import os
 import queue
 import secrets
+import select
 import socket
 import threading
 import time
@@ -20,6 +21,7 @@ CALL_TIMEOUT = 300.0  # the Rust client waits a little longer than this
 MAX_PENDING = 32  # connections in their handshake; when full, the oldest is dropped
 MAX_CLIENTS = 8  # authenticated connections
 MAX_ERROR = 200  # bytes
+WATCH_INTERVAL = 0.2  # seconds between checks that the waiting client is still there
 
 
 def one_line(text):
@@ -37,6 +39,25 @@ def short_error(e):
     if isinstance(e, BatchError):
         return one_line(msg)  # already names the op and the cause
     return one_line(f"{type(e).__name__}: {msg}")
+
+
+def _timed_out(call):
+    if call.cancel():
+        return "timeout: cancelled before Blender ran it (modal dialog open?)"
+    if call.state == "resumed":
+        return "timeout: approved in Blender in time; it ran or is still running, its result is lost"
+    if call.deferred:
+        return "timeout: no answer in Blender's dialog; nothing ran, and a late Run is ignored"
+    return "timeout: still running in Blender; its result is lost"
+
+
+def _peer_closed(conn):
+    """True once the client has closed its end (EOF waiting) or the socket is dead."""
+    try:
+        readable, _, _ = select.select([conn], [], [], 0)
+        return bool(readable) and conn.recv(1, socket.MSG_PEEK) == b""
+    except (OSError, ValueError):
+        return True
 
 
 def write_session(directory, port, key):
@@ -87,7 +108,7 @@ class Call:
 
     def __init__(self, op, args):
         self.op, self.args, self.reply = op, args, {}
-        self.state = "queued"
+        self.state, self.deferred = "queued", False
         self.lock = threading.Lock()
         self.done = threading.Event()
 
@@ -99,12 +120,35 @@ class Call:
             return True
 
     def cancel(self):
-        """True if the call had not started: it will never run."""
+        """True if the call had not started: it will never run. A running call is abandoned:
+        a deferred one (py waiting for the user) can then never resume."""
         with self.lock:
             if self.state == "queued":
                 self.state = "cancelled"
                 return True
+            if self.state == "running":
+                self.state = "abandoned"
             return False
+
+    def resume(self):
+        """For a deferred call: True if its client still waits; the call is then past cancel."""
+        with self.lock:
+            if self.state != "running":
+                return False
+            self.state = "resumed"
+            return True
+
+    def finish(self, ok=None, err=None):
+        self.reply = {"err": err} if err is not None else {"ok": ok}
+        self.done.set()
+
+
+class Deferred:
+    """An op result meaning "answered later": `begin(call)` keeps the call and, on the main
+    thread, ends it with `call.resume()` then `call.finish()` (or `finish(err=…)` if refused)."""
+
+    def __init__(self, begin):
+        self.begin = begin
 
 
 class Server:
@@ -179,34 +223,48 @@ class Server:
         conn.settimeout(IDLE_TIMEOUT)
         try:
             while not self._stop.is_set():
-                wire.write_frame(conn, self._submit(wire.read_frame(conn)))
+                wire.write_frame(conn, self._submit(wire.read_frame(conn), conn))
         except (OSError, wire.ProtocolError):
             pass  # oversized frame, idle timeout or closed connection
 
-    def _submit(self, raw):
+    def _submit(self, raw, conn=None):
         try:
             rid, op, args = parse_request(raw)
         except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as e:
             return _reply(None, err=one_line(f"bad request: {type(e).__name__}: {e}"))
         call = Call(op, args)
         self._queue.put(call)
-        if call.done.wait(self._call_timeout):
-            return _reply(rid, **call.reply)
-        if call.cancel():
-            return _reply(rid, err="timeout: cancelled before Blender ran it (modal dialog open?)")
-        return _reply(rid, err="timeout: still running in Blender; its result is lost")
+        deadline = time.monotonic() + self._call_timeout
+        while not call.done.wait(min(WATCH_INTERVAL, max(0.0, deadline - time.monotonic()))):
+            if conn is not None and _peer_closed(conn):
+                call.cancel()  # nobody waits for it any more: a later Run must not run it
+                raise OSError("client closed the connection")
+            if time.monotonic() >= deadline:
+                return _reply(rid, err=_timed_out(call))
+        return _reply(rid, **call.reply)
 
     # -- main thread ----------------------------------------------------------------------
     def _run(self, call):
         if not call.start():
             return  # cancelled while queued
+        self.executed += 1
         try:
-            call.reply["ok"] = self._execute(call.op, call.args)
+            result = self._execute(call.op, call.args)
         except Exception as e:  # noqa: BLE001 — op boundary: any error goes back to the client, Blender keeps running
-            call.reply["err"] = short_error(e)
-        finally:
-            self.executed += 1
-            call.done.set()
+            call.finish(err=short_error(e))
+            return
+        if isinstance(result, Deferred):
+            call.deferred = True
+            try:
+                result.begin(call)  # answered later, on the main thread
+            except Exception as e:  # noqa: BLE001 — same boundary: the client gets the error
+                call.resume() and call.finish(err=short_error(e))
+        else:
+            call.finish(ok=result)
+
+    def client_count(self):
+        with self._lock:
+            return len(self._clients)
 
     def drain(self, budget=0.02):
         """GUI timer callback body: runs queued calls for at most `budget` seconds."""
@@ -224,6 +282,10 @@ class Server:
                 self._run(self._queue.get(timeout=0.2))
             except queue.Empty:
                 continue
+
+    def request_stop(self):
+        """Any thread: serve_forever() returns within its poll interval."""
+        self._stop.set()
 
     def close(self):
         self._stop.set()

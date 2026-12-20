@@ -111,8 +111,12 @@ def check_settable(owner, rna, *, object_pointers=False):
     if owner.bl_rna.identifier in _DENIED_OWNERS or type(owner).__name__ in _DENIED_OWNERS:
         raise PermissionError(f"{owner.bl_rna.identifier} properties are not settable")
     # Reached through a pointer (script.lines[0].body): the owning datablock decides.
-    if type(getattr(owner, "id_data", None)).__name__ in _DENIED_OWNERS:
+    data = getattr(owner, "id_data", None)
+    if type(data).__name__ in _DENIED_OWNERS:
         raise PermissionError("text blocks and libraries are not settable")
+    # Preferences (py mode), window manager, screens: not scene data, never from a request.
+    if not isinstance(data, bpy.types.ID) or isinstance(data, (bpy.types.WindowManager, bpy.types.Screen)):
+        raise PermissionError(f"{owner.bl_rna.identifier} is not scene data")
     if rna.identifier in _DENIED_PROPS:
         raise PermissionError(f"{rna.identifier} is refused (OSL scripts can read any file)")
     if rna.identifier == "name" and isinstance(owner, bpy.types.ID):

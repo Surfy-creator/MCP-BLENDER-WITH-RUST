@@ -1,0 +1,562 @@
+//! Local setup without the repository: find Blender, install the add-on embedded in this
+//! binary as a Blender extension (`bmcp install`), and check the whole chain (`bmcp doctor`).
+
+use crate::bridge::Client;
+use crate::session;
+use crate::tools::clip;
+use serde_json::{Value, json};
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::{env, fs};
+
+macro_rules! embed {
+    ($($file:literal),* $(,)?) => {
+        [$(($file, include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/addon/bmcp/", $file)))),*]
+    };
+}
+
+/// Every file of `addon/bmcp/` (a test fails when one is missing here).
+const FILES: [(&str, &str); 13] = embed!(
+    "__init__.py",
+    "blender_manifest.toml",
+    "edits.py",
+    "files.py",
+    "fmt.py",
+    "ops.py",
+    "paths.py",
+    "props.py",
+    "pyexec.py",
+    "scene.py",
+    "server.py",
+    "ui.py",
+    "wire.py",
+);
+const MIN_BLENDER: [u32; 2] = [4, 2];
+/// Longest line `doctor` prints.
+const LINE: usize = 100;
+
+/// A Blender executable and where it was found.
+#[derive(Debug, PartialEq)]
+pub struct Found {
+    pub path: PathBuf,
+    pub via: &'static str,
+}
+
+/// `--blender`, else `BLENDER_EXE`, else PATH, else the usual install folders.
+pub fn find_blender(flag: Option<&Path>) -> Result<Found, String> {
+    let var = |k: &str| env::var_os(k);
+    locate(flag, var("BLENDER_EXE"), &candidates(var), Path::is_file)
+}
+
+/// An explicit path that does not exist is an error, never a reason to pick another Blender.
+fn locate(
+    flag: Option<&Path>,
+    env_exe: Option<OsString>,
+    candidates: &[(PathBuf, &'static str)],
+    exists: impl Fn(&Path) -> bool,
+) -> Result<Found, String> {
+    let explicit = flag
+        .map(|p| (p.to_path_buf(), "--blender"))
+        .or(env_exe.map(|p| (PathBuf::from(p), "BLENDER_EXE")));
+    if let Some((path, via)) = explicit {
+        return match exists(&path) {
+            true => Ok(Found { path, via }),
+            false => Err(format!("{via} {}: no such file", path.display())),
+        };
+    }
+    candidates
+        .iter()
+        .find(|(p, _)| exists(p))
+        .map(|(p, via)| Found {
+            path: p.clone(),
+            via,
+        })
+        .ok_or_else(|| "Blender not found: pass --blender EXE or set BLENDER_EXE".into())
+}
+
+/// PATH entries first, then this OS's usual install folders.
+fn candidates(var: impl Fn(&str) -> Option<OsString>) -> Vec<(PathBuf, &'static str)> {
+    let exe = if cfg!(windows) {
+        "blender.exe"
+    } else {
+        "blender"
+    };
+    let mut out: Vec<_> = var("PATH")
+        .map(|p| {
+            env::split_paths(&p)
+                .filter(|d| d.is_absolute()) // an empty or relative entry means the current folder
+                .map(|d| (d.join(exe), "PATH"))
+                .collect()
+        })
+        .unwrap_or_default();
+    out.extend(
+        install_folders(&var)
+            .into_iter()
+            .map(|p| (p, "install folder")),
+    );
+    out
+}
+
+fn install_folders(var: &impl Fn(&str) -> Option<OsString>) -> Vec<PathBuf> {
+    if cfg!(windows) {
+        let mut found = var("ProgramFiles")
+            .map(|d| newest_first(&Path::new(&d).join("Blender Foundation")))
+            .unwrap_or_default();
+        found.extend(
+            var("ProgramFiles(x86)")
+                .map(|d| Path::new(&d).join(r"Steam\steamapps\common\Blender\blender.exe")),
+        );
+        found
+    } else if cfg!(target_os = "macos") {
+        vec!["/Applications/Blender.app/Contents/MacOS/Blender".into()]
+    } else {
+        vec!["/usr/bin/blender".into(), "/snap/bin/blender".into()]
+    }
+}
+
+/// `dir/Blender*/blender.exe`, highest version first.
+fn newest_first(dir: &Path) -> Vec<PathBuf> {
+    let mut found: Vec<(Vec<u32>, PathBuf)> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            let exe = e.path().join("blender.exe");
+            name.starts_with("Blender").then(|| (numbers(&name), exe))
+        })
+        .collect();
+    found.sort_by(|a, b| b.0.cmp(&a.0));
+    found.into_iter().map(|(_, p)| p).collect()
+}
+
+fn numbers(s: &str) -> Vec<u32> {
+    s.split(|c: char| !c.is_ascii_digit())
+        .filter_map(|n| n.parse().ok())
+        .collect()
+}
+
+/// Runs Blender to completion; its stdout and stderr, or one error line.
+fn run_blender(blender: &Path, args: &[OsString]) -> Result<String, String> {
+    let out = Command::new(blender)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|e| format!("{}: {e}", blender.display()))?;
+    let text =
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    match out.status.success() {
+        true => Ok(text),
+        false => Err(last_error(&text)),
+    }
+}
+
+/// The last error line Blender printed, else its last line.
+fn last_error(text: &str) -> String {
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    let line = lines
+        .clone()
+        .rfind(|l| l.contains("ERROR"))
+        .or_else(|| lines.next_back());
+    clip(line.unwrap_or("no output"), 160)
+}
+
+fn os(args: &[&str]) -> Vec<OsString> {
+    args.iter().map(OsString::from).collect()
+}
+
+// -- install ----------------------------------------------------------------------------------
+
+/// `bmcp install`: validate, build and install the embedded extension, enabled, in Blender's
+/// `user_default` repository; then the line that registers bmcp with Claude Code.
+pub fn install(flag: Option<&Path>) -> Result<(), String> {
+    let blender = find_blender(flag)?;
+    println!("ok   Blender ({}): {}", blender.via, blender.path.display());
+    let dist = bmcp_home().join("dist");
+    let stage = fresh_dir()?;
+    let done = stage_and_install(&blender.path, &stage.join("bmcp"), &dist);
+    let _ = fs::remove_dir_all(&stage);
+    done?;
+    println!("register it with Claude Code:\n  {}", claude_add_line()?);
+    Ok(())
+}
+
+/// A new, unguessable temp folder: never one that already exists (in a shared temp folder,
+/// someone else's files would be packaged as the add-on).
+fn fresh_dir() -> Result<PathBuf, String> {
+    let mut nonce = [0u8; 8];
+    getrandom::fill(&mut nonce).map_err(|e| e.to_string())?;
+    let dir = env::temp_dir().join(format!("bmcp-install-{}", u64::from_le_bytes(nonce)));
+    fs::create_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    Ok(dir)
+}
+
+fn stage_and_install(blender: &Path, src: &Path, dist: &Path) -> Result<(), String> {
+    let io = |what: &Path, e: std::io::Error| format!("{}: {e}", what.display());
+    fs::create_dir(src).map_err(|e| io(src, e))?;
+    for (name, text) in FILES {
+        fs::write(src.join(name), text).map_err(|e| io(src, e))?;
+    }
+    fs::create_dir_all(dist).map_err(|e| io(dist, e))?;
+    let zip = dist.join(zip_name()?);
+    let _ = fs::remove_file(&zip); // a stale zip must not pass for a fresh build
+    for (label, args, success) in steps(src, dist, &zip) {
+        let out = run_blender(blender, &args).map_err(|e| format!("{label}: {e}"))?;
+        if success.is_some_and(|s| !out.to_lowercase().contains(&s)) {
+            return Err(format!("{label}: {}", last_error(&out)));
+        }
+        println!("ok   {label}");
+    }
+    Ok(())
+}
+
+/// Each Blender step, its arguments, and the lowercase text its output must hold
+/// (`install-file` exits 0 even when it fails; it says `Installed` or `Reinstalled "bmcp"`).
+fn steps(
+    src: &Path,
+    dist: &Path,
+    zip: &Path,
+) -> [(&'static str, Vec<OsString>, Option<String>); 3] {
+    let args = |parts: &[&OsStr]| parts.iter().map(|p| p.to_os_string()).collect();
+    let s = OsStr::new;
+    let ext = [s("--factory-startup"), s("--command"), s("extension")];
+    let (src, dist, zip) = (src.as_os_str(), dist.as_os_str(), zip.as_os_str());
+    let installed = format!("installed \"{}\"", manifest("id").unwrap_or("bmcp"));
+    [
+        (
+            "validate",
+            args(&[&ext[..], &[s("validate"), src]].concat()),
+            None,
+        ),
+        (
+            "build",
+            args(
+                &[
+                    &ext[..],
+                    &[s("build"), s("--source-dir"), src, s("--output-dir"), dist],
+                ]
+                .concat(),
+            ),
+            None,
+        ),
+        (
+            "install",
+            args(
+                &[
+                    &ext[1..],
+                    &[
+                        s("install-file"),
+                        s("-r"),
+                        s("user_default"),
+                        s("--enable"),
+                        zip,
+                    ],
+                ]
+                .concat(),
+            ),
+            Some(installed),
+        ),
+    ]
+}
+
+/// `<id>-<version>.zip`, the name Blender's `extension build` gives the package.
+fn zip_name() -> Result<String, String> {
+    match (manifest("id"), manifest("version")) {
+        (Some(id), Some(version)) => Ok(format!("{id}-{version}.zip")),
+        _ => Err("embedded blender_manifest.toml lacks id or version".into()),
+    }
+}
+
+/// A top-level `key = "value"` of the embedded manifest.
+fn manifest(key: &str) -> Option<&'static str> {
+    let (_, text) = FILES.iter().find(|(n, _)| *n == "blender_manifest.toml")?;
+    text.lines().find_map(|l| {
+        let rest = l.strip_prefix(key)?.trim_start().strip_prefix('=')?.trim();
+        rest.strip_prefix('"')?.strip_suffix('"')
+    })
+}
+
+/// The folder holding `sessions/` (`$BMCP_HOME` or its default).
+fn bmcp_home() -> PathBuf {
+    let sessions = session::dir();
+    sessions
+        .parent()
+        .map_or(sessions.clone(), Path::to_path_buf)
+}
+
+fn claude_add_line() -> Result<String, String> {
+    let exe = env::current_exe().map_err(|e| format!("bmcp path: {e}"))?;
+    Ok(format!(
+        "claude mcp add -s user bmcp -- \"{}\" mcp",
+        exe.display()
+    ))
+}
+
+// -- doctor -----------------------------------------------------------------------------------
+
+/// One check: `Ok(what was found)` or `Err(what is wrong; fix)`.
+type Check = Result<String, String>;
+
+/// `bmcp doctor`: one line per check; `Err` when any failed.
+pub fn doctor(flag: Option<&Path>) -> Result<(), String> {
+    let mut failed = 0;
+    let mut show = |c: Check| {
+        failed += usize::from(c.is_err());
+        println!("{}", line(&c));
+    };
+    let blender = find_blender(flag);
+    show(blender_check(&blender));
+    show(match &blender {
+        Ok(b) => extension_check(&b.path),
+        Err(_) => Err("extension: not checked without Blender".into()),
+    });
+    let (sessions, ping) = session_checks(&session::dir());
+    show(sessions);
+    show(ping);
+    show(claude_check());
+    match failed {
+        0 => Ok(()),
+        n => Err(format!("{n} check(s) failed")),
+    }
+}
+
+/// `ok   …` / `FAIL …`, at most `LINE` chars (a long path loses its middle).
+fn line(c: &Check) -> String {
+    let (tag, text) = match c {
+        Ok(t) => ("ok  ", t),
+        Err(t) => ("FAIL", t),
+    };
+    let full: Vec<char> = format!("{tag} {text}").chars().collect();
+    if full.len() <= LINE {
+        return full.into_iter().collect();
+    }
+    let keep = LINE - 3;
+    let head: String = full[..keep * 3 / 5].iter().collect();
+    let tail: String = full[full.len() - (keep - keep * 3 / 5)..].iter().collect();
+    format!("{head}...{tail}")
+}
+
+fn blender_check(found: &Result<Found, String>) -> Check {
+    let b = found.as_ref().map_err(|e| e.clone())?;
+    let out = run_blender(&b.path, &os(&["--version"]))?;
+    let version = parse_version(&out).ok_or("Blender --version: no version line")?;
+    let shown = format!("Blender {version} ({}): {}", b.via, b.path.display());
+    match numbers(version)[..] >= MIN_BLENDER[..] {
+        true => Ok(shown),
+        false => Err(format!("{shown}; fix: install Blender 4.2 or later")),
+    }
+}
+
+/// `5.3.1` from the `Blender 5.3.1` line of `blender --version`.
+fn parse_version(out: &str) -> Option<&str> {
+    out.lines()
+        .find_map(|l| l.trim().strip_prefix("Blender "))
+        .and_then(|v| v.split_whitespace().next())
+}
+
+/// Verified with `blender --command extension list`: it reads the extension repositories of
+/// the active profile (`BLENDER_USER_RESOURCES` included), no network.
+fn extension_check(blender: &Path) -> Check {
+    let args = os(&["--factory-startup", "--command", "extension", "list"]);
+    let out = run_blender(blender, &args).map_err(|e| format!("extension list: {e}"))?;
+    match out.lines().any(|l| l.trim_start().starts_with("bmcp [")) {
+        true => Ok("extension bmcp installed (blender extension list)".into()),
+        false => Err("extension bmcp not installed; fix: bmcp install".into()),
+    }
+}
+
+/// Session files of `dir`: each live one answers; a gone one is removed (`Client::connect_in`).
+/// Then a ping through the first live one.
+fn session_checks(dir: &Path) -> (Check, Check) {
+    let all = session::list(dir);
+    let live: Vec<Client> = all
+        .iter()
+        .filter_map(|s| Client::connect_in(dir, Some(&s.pid.to_string())).ok())
+        .collect();
+    let stale = all.iter().filter(|s| !s.path.exists()).count();
+    let sessions = Ok(format!(
+        "sessions: {} file(s), {} live, {stale} stale removed: {}",
+        all.len(),
+        live.len(),
+        dir.display()
+    ));
+    let ping = match live.into_iter().next() {
+        Some(mut c) => c
+            .call("ping", json!({}))
+            .map(|v| {
+                format!(
+                    "ping pid {}: Blender {}",
+                    c.pid,
+                    v["blender"].as_str().unwrap_or("?")
+                )
+            })
+            .map_err(|e| format!("ping pid {}: {}", c.pid, clip(&e, 60))),
+        None => Err("ping: no live Blender; fix: enable bmcp in Blender, or bmcp headless".into()),
+    };
+    (sessions, ping)
+}
+
+/// Read-only: `~/.claude.json` (user and local scopes) and `./.mcp.json` (project scope).
+fn claude_check() -> Check {
+    let read = |p: Option<PathBuf>| -> Value {
+        p.and_then(|p| fs::read(p).ok())
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or(Value::Null)
+    };
+    let home = env::var_os("USERPROFILE").or_else(|| env::var_os("HOME"));
+    let user = read(home.map(|h| Path::new(&h).join(".claude.json")));
+    let cwd = env::current_dir().ok();
+    let project = read(cwd.as_ref().map(|d| d.join(".mcp.json")));
+    let cwd = cwd.map(|d| d.display().to_string()).unwrap_or_default();
+    match registered(&user, &project, &cwd) {
+        Some(scope) => Ok(format!("Claude Code: bmcp registered ({scope} scope)")),
+        None => {
+            Err("Claude Code: bmcp not registered; fix: the claude line of bmcp install".into())
+        }
+    }
+}
+
+/// The scope that registers a server named bmcp or running a bmcp executable.
+fn registered(user: &Value, project: &Value, cwd: &str) -> Option<&'static str> {
+    let has = |v: &Value| {
+        v["mcpServers"].as_object().is_some_and(|m| {
+            m.iter().any(|(k, s)| {
+                k == "bmcp" || s["command"].as_str().is_some_and(|c| c.contains("bmcp"))
+            })
+        })
+    };
+    let same_dir = |k: &str| match cfg!(windows) {
+        true => k
+            .replace('\\', "/")
+            .eq_ignore_ascii_case(&cwd.replace('\\', "/")),
+        false => k == cwd,
+    };
+    let local = user["projects"]
+        .as_object()
+        .is_some_and(|p| p.iter().any(|(k, v)| same_dir(k) && has(v)));
+    [
+        (has(user), "user"),
+        (local, "local"),
+        (has(project), "project"),
+    ]
+    .into_iter()
+    .find_map(|(yes, scope)| yes.then_some(scope))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_addon_file_is_embedded() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("addon/bmcp");
+        let mut on_disk: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_type().unwrap().is_file())
+            .map(|e| e.file_name().into_string().unwrap())
+            .filter(|n| !n.ends_with(".pyc"))
+            .collect();
+        on_disk.sort();
+        let mut embedded: Vec<&str> = FILES.iter().map(|(n, _)| *n).collect();
+        embedded.sort();
+        assert_eq!(on_disk, embedded, "update FILES in src/install.rs");
+    }
+
+    #[test]
+    fn zip_name_comes_from_the_manifest() {
+        let name = zip_name().unwrap();
+        assert!(
+            name.starts_with("bmcp-") && name.ends_with(".zip"),
+            "{name}"
+        );
+        assert_eq!(manifest("schema"), None);
+    }
+
+    #[test]
+    fn explicit_paths_win_and_must_exist() {
+        let c = [(PathBuf::from("/p/blender"), "PATH")];
+        let yes = |_: &Path| true;
+        let f = locate(Some(Path::new("/x/b")), Some("/e/b".into()), &c, yes).unwrap();
+        assert_eq!((f.path, f.via), (PathBuf::from("/x/b"), "--blender"));
+        let f = locate(None, Some("/e/b".into()), &c, yes).unwrap();
+        assert_eq!(f.via, "BLENDER_EXE");
+        let e = locate(None, Some("/e/b".into()), &c, |p| p != Path::new("/e/b"));
+        assert!(e.unwrap_err().starts_with("BLENDER_EXE /e/b"));
+        assert_eq!(locate(None, None, &c, yes).unwrap().via, "PATH");
+        assert!(
+            locate(None, None, &c, |_| false)
+                .unwrap_err()
+                .contains("--blender")
+        );
+    }
+
+    #[test]
+    fn path_comes_before_install_folders() {
+        let (a, b) = (env::temp_dir().join("a"), env::temp_dir().join("b"));
+        let empty = PathBuf::new(); // an empty entry would mean the current folder
+        let path = env::join_paths([&a, &empty, &b]).unwrap();
+        let c = candidates(|k| (k == "PATH").then(|| path.clone()));
+        assert_eq!((c[0].1, c[1].1), ("PATH", "PATH"));
+        assert!(c[0].0.starts_with(&a) && c[1].0.starts_with(&b));
+        assert!(c[2..].iter().all(|(_, via)| *via == "install folder"));
+    }
+
+    #[test]
+    fn steps_run_in_order_with_the_verified_flags() {
+        let (src, dist, zip) = (Path::new("s"), Path::new("d"), Path::new("d/b.zip"));
+        let s = steps(src, dist, zip);
+        let args = |i: usize| s[i].1.join(OsString::from(" ").as_os_str());
+        assert_eq!(args(0), "--factory-startup --command extension validate s");
+        assert_eq!(
+            args(1),
+            "--factory-startup --command extension build --source-dir s --output-dir d"
+        );
+        assert_eq!(
+            args(2),
+            "--command extension install-file -r user_default --enable d/b.zip"
+        );
+        assert_eq!(s[2].2.as_deref(), Some("installed \"bmcp\""));
+    }
+
+    #[test]
+    fn version_line_and_minimum() {
+        let out = "Read prefs\nBlender 5.3.1\n\tbuild date: x\n";
+        assert_eq!(parse_version(out), Some("5.3.1"));
+        assert_eq!(parse_version("Blender 4.2.0 LTS"), Some("4.2.0"));
+        assert!(numbers("4.10.0")[..] >= MIN_BLENDER[..]);
+        assert!(numbers("4.1.1")[..] < MIN_BLENDER[..]);
+    }
+
+    #[test]
+    fn registration_scopes() {
+        let server = json!({"mcpServers": {"blender": {"command": "C:/t/bmcp.exe"}}});
+        assert_eq!(registered(&server, &Value::Null, "/w"), Some("user"));
+        let local = json!({"projects": {"/w": {"mcpServers": {"bmcp": {}}}}});
+        assert_eq!(registered(&local, &Value::Null, "/w"), Some("local"));
+        assert_eq!(registered(&local, &Value::Null, "/other"), None);
+        assert_eq!(registered(&Value::Null, &server, "/w"), Some("project"));
+        let other = json!({"mcpServers": {"x": {"command": "node"}}});
+        assert_eq!(registered(&other, &other, "/w"), None);
+    }
+
+    #[test]
+    fn lines_fit_and_keep_both_ends() {
+        let long = format!("Blender 5.3.1 (PATH): C:/{}/blender.exe", "x".repeat(200));
+        let l = line(&Ok(long));
+        assert_eq!(l.chars().count(), LINE);
+        assert!(l.starts_with("ok   Blender 5.3.1") && l.ends_with("x/blender.exe"));
+        assert_eq!(line(&Err("é".into())), "FAIL é");
+    }
+
+    #[test]
+    fn last_error_prefers_error_lines() {
+        assert_eq!(
+            last_error("a\nERROR bad zip\nSTATUS done\n"),
+            "ERROR bad zip"
+        );
+        assert_eq!(last_error("a\n  last  \n\n"), "last");
+        assert_eq!(last_error(""), "no output");
+    }
+}
