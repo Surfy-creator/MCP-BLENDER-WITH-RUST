@@ -19,12 +19,16 @@ import traceback
 import bpy
 
 from .ops import gui_override, tool, undo_step
-from .server import Deferred, short_error
+from .server import BatchError, Deferred, short_error
 
 LOG_TEXT, PENDING_TEXT = "bmcp-py-log", "bmcp-py-pending"
-LOG_LINES, MAX_CODE, MAX_OUT = 500, 1 << 20, 4000
+LOG_LINES, MAX_CODE, MAX_OUT, MAX_RESULT = 500, 1 << 20, 4000, 16000
 OFF = "py is off: turn it on in Blender > Preferences > Add-ons > bmcp (never over the socket)"
 _pending = {}  # the one call waiting for the user's answer in ask mode
+
+
+class PyError(BatchError):
+    """The code's own error, already one line: type, message, line number."""
 
 
 @tool
@@ -61,7 +65,7 @@ def run(code):
         with contextlib.redirect_stdout(out):
             exec(compile(code, "<bmcp py>", "exec"), ns)  # noqa: S102 — the point of py, gated above
     except (Exception, SystemExit) as e:  # noqa: BLE001 — user code: any error is the answer
-        raise RuntimeError(f"{type(e).__name__}: {e}{_where(e)}") from None
+        raise PyError(f"{type(e).__name__}: {e}{_where(e)}") from None
     finally:
         undo_step("bmcp: py")
     return _answer(ns.get("result"), out.getvalue())
@@ -78,9 +82,11 @@ def _where(e):
 def _answer(result, stdout):
     if result is not None:
         try:
-            json.dumps(result)
+            size = len(json.dumps(result))
         except (TypeError, ValueError):
-            result = repr(result)[:MAX_OUT]
+            result, size = repr(result)[:MAX_OUT], 0
+        if size > MAX_RESULT:  # every answer is read by the model: keep it bounded
+            result = json.dumps(result)[:MAX_RESULT] + f"… {size - MAX_RESULT} more chars"
     if len(stdout) > MAX_OUT:
         stdout = stdout[:MAX_OUT] + f"… {len(stdout) - MAX_OUT} more chars"
     if result is not None and stdout:
@@ -112,8 +118,14 @@ def _ask(call, code):
     text = bpy.data.texts.get(PENDING_TEXT) or bpy.data.texts.new(PENDING_TEXT)
     text.from_string(code)
     _pending.update(call=call, code=code)
-    with bpy.context.temp_override(**gui_override()):
-        bpy.ops.bmcp.py_confirm("INVOKE_DEFAULT")
+    try:
+        with bpy.context.temp_override(**gui_override()):
+            shown = bpy.ops.bmcp.py_confirm("INVOKE_DEFAULT")
+        if "RUNNING_MODAL" not in shown:
+            raise RuntimeError("Blender did not show the py dialog")
+    except Exception:
+        _pending.clear()  # the next ask call must not find a dead one waiting
+        raise
 
 
 def pending_code():
@@ -135,6 +147,6 @@ def answer(accepted):
     audit("ask", "run", code)
     try:
         call.finish(ok=run(code))
-    except RuntimeError as e:
+    except PyError as e:
         call.finish(err=short_error(e))
     return "ran"

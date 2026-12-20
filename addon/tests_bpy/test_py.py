@@ -4,7 +4,7 @@
 import os
 
 import bpy
-from bmcp import pyexec
+from bmcp import props, pyexec
 from bmcp.server import BatchError
 from helpers import SceneTest, batch, call
 
@@ -37,9 +37,17 @@ class PyTest(SceneTest):
             self.assertEqual(pyexec.mode(), "off", value)
 
     def test_mode_is_not_reachable_from_requests(self):
+        # No prop root leads there...
         for path in ("preferences.addons", "window_manager.windows"):
-            with self.assertRaises(BatchError):
+            with self.assertRaises(BatchError) as cm:
                 batch(["prop", {"on": "@scene", "path": path + ".x", "value": 1}])
+            self.assertIn("cannot resolve", str(cm.exception))
+        # ...and the guard refuses those owners even if one did (preferences hold the py mode).
+        prefs, wm = bpy.context.preferences.view, bpy.data.window_managers[0]
+        for owner, name in ((prefs, "ui_scale"), (wm, "preset_name")):
+            with self.assertRaises(PermissionError) as cm:
+                props.check_settable(owner, owner.bl_rna.properties[name])
+            self.assertIn("not scene data", str(cm.exception))
 
     def test_on_returns_result_stdout_and_errors_with_line(self):
         os.environ["BMCP_PY"] = "on"
@@ -48,16 +56,19 @@ class PyTest(SceneTest):
         self.assertEqual(self.py("print('a'); result = [1]"), {"result": [1], "stdout": "a\n"})
         self.assertEqual(self.py("x = 1"), "ok")
         self.assertEqual(self.py("result = C.scene"), repr(bpy.context.scene))
-        with self.assertRaises(RuntimeError) as cm:
+        with self.assertRaises(pyexec.PyError) as cm:
             self.py("a = 1\nraise ValueError('boom')")
         self.assertEqual(str(cm.exception), "ValueError: boom (line 2)")
-        with self.assertRaises(RuntimeError) as cm:
+        with self.assertRaises(pyexec.PyError) as cm:
             self.py("def (")
         self.assertIn("SyntaxError", str(cm.exception))
-        with self.assertRaises(RuntimeError) as cm:
+        with self.assertRaises(pyexec.PyError) as cm:
             self.py("import sys; sys.exit(3)")
         self.assertIn("SystemExit", str(cm.exception))  # Blender keeps running
         self.assertTrue(self.py("print('x' * 10000)").endswith("6001 more chars"))
+        big = self.py("result = ['x' * 100] * 1000")
+        self.assertTrue(big.endswith("more chars"), big[-40:])
+        self.assertLess(len(big), pyexec.MAX_RESULT + 40)
 
     def test_log_written_before_the_code_runs_and_capped(self):
         os.environ["BMCP_PY"] = "on"

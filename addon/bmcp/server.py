@@ -87,7 +87,7 @@ class Call:
 
     def __init__(self, op, args):
         self.op, self.args, self.reply = op, args, {}
-        self.state = "queued"
+        self.state, self.deferred = "queued", False
         self.lock = threading.Lock()
         self.done = threading.Event()
 
@@ -217,6 +217,8 @@ class Server:
             return _reply(rid, **call.reply)
         if call.cancel():
             return _reply(rid, err="timeout: cancelled before Blender ran it (modal dialog open?)")
+        if call.deferred:
+            return _reply(rid, err="timeout: no answer in Blender's dialog; nothing ran, and a late Run is ignored")
         return _reply(rid, err="timeout: still running in Blender; its result is lost")
 
     # -- main thread ----------------------------------------------------------------------
@@ -230,7 +232,11 @@ class Server:
             call.finish(err=short_error(e))
             return
         if isinstance(result, Deferred):
-            result.begin(call)  # answered later, on the main thread
+            call.deferred = True
+            try:
+                result.begin(call)  # answered later, on the main thread
+            except Exception as e:  # noqa: BLE001 — same boundary: the client gets the error
+                call.resume() and call.finish(err=short_error(e))
         else:
             call.finish(ok=result)
 

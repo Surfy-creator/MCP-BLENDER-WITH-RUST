@@ -6,8 +6,9 @@ Spec: `docs/02_Specification_v1.md`. Plan: `docs/03_Sprint-Plan.md`.
 
 ## Layout
 - `src/` — Rust crate `bmcp` (lib + bin): `mcp` (stdio JSON-RPC), `tools` (the 5 tools, shared
-  with the CLI), `proto` (framing, HMAC handshake), `session`
-  (session files), `bridge` (authenticated client), `headless` (Blender command), `main.rs` (CLI).
+  with the CLI), `compat` (`--compat` names), `proto` (framing, HMAC handshake), `session`
+  (session files), `bridge` (authenticated client), `headless` (Blender command), `install`
+  (Blender discovery, `install`, `doctor`; embeds `addon/bmcp`), `main.rs` (CLI).
 - `tests/` — Rust integration tests; those needing Blender are `#[ignore]` and read `BLENDER_EXE`.
 - `addon/bmcp/` — Blender extension (`blender_manifest.toml`, Python). Tests: `addon/tests/`.
 - `docs/` — numbered docs `NN_Subject[_vN].md`. `dossier/` — delivery dossier.
@@ -18,7 +19,9 @@ Spec: `docs/02_Specification_v1.md`. Plan: `docs/03_Sprint-Plan.md`.
 - Gate (read its last line `GATE pass|fail …`): `BLENDER_EXE=<blender.exe> bash scripts/gate.sh`
   — fmt, clippy -D warnings, Rust tests, add-on tests (Blender's Python), Blender integration
   tests, cargo audit, no-egress grep.
-- Headless Blender serving bmcp: `bmcp headless --blender <exe> --addon addon`
+- Headless Blender serving bmcp: `bmcp headless --blender <exe> --addon addon [--py on|off]`
+- Install the add-on into Blender / check the setup: `bmcp install`, `bmcp doctor`
+  (test against a temporary profile: `BLENDER_USER_RESOURCES=<temp dir>`)
 
 ## Hard rules
 - Security: loopback only, mutual HMAC before any command, length-prefixed capped frames,

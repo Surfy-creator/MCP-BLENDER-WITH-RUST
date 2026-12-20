@@ -218,8 +218,17 @@ class TimeoutTest(unittest.TestCase):
         held = []
         s, c = self.start(lambda op, args: srv.Deferred(held.append))
         self.drain_soon(s)
-        self.assertIn("still running", json.loads(wire.read_frame(c))["err"])
+        self.assertIn("nothing ran", json.loads(wire.read_frame(c))["err"])
         self.assertFalse(held[0].resume())  # a late "Run" click must not run the code
+        self.assertTrue(held[0].deferred)
+
+    def test_deferred_call_that_cannot_start_answers_its_error(self):
+        def begin(call):
+            raise RuntimeError("no window for the dialog")
+
+        s, c = self.start(lambda op, args: srv.Deferred(begin))
+        self.drain_soon(s)
+        self.assertIn("no window for the dialog", json.loads(wire.read_frame(c))["err"])
 
 
 if __name__ == "__main__":

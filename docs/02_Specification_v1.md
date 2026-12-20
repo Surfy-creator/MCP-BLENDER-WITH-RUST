@@ -43,6 +43,9 @@ client, runs typed operations on the main thread, and holds the gated Python exe
 - No telemetry, no accounts, no API keys.
 - No remote (non-loopback) Blender.
 - No copy of community code (GPL-3.0 since 2.4.0): clean-room design from behaviour and docs.
+- Licenses: the Rust code is MIT OR Apache-2.0; the add-on is GPL-3.0-or-later (Blender's rule
+  for extensions). `bmcp install` carries the add-on's source files inside the binary as data and
+  writes them out unchanged, with their license headers: an aggregate of two separate programs.
 
 ## Token-economy design
 
@@ -74,7 +77,13 @@ client, runs typed operations on the main thread, and holds the gated Python exe
   Receive timeouts on every read; bounded command queue.
 - **Python execution** (`py`): **off by default**. Modes in the add-on preferences: `off` / `ask`
   (Blender shows a confirm dialog per call, GUI only) / `on`. Every call logged (time, size,
-  SHA-256, first line) in a Blender text block and stderr. The panel shows the mode at all times.
+  SHA-256, first line) in a Blender text block and stderr, before the code runs. The panel shows
+  the mode at all times. No request can reach the preferences: `prop` sets scene data only.
+  Headless has no one to ask: `bmcp headless --py on|off` (default off) is the only switch.
+  In `ask`, a call whose client stopped waiting (timeout) never runs, even if Run is clicked later;
+  the dialog shows the first lines (long lines marked as cut) and the full code in a text block.
+  Answers: `result` as JSON (≤ 16,000 chars) and/or stdout (≤ 4,000 chars); errors one line with
+  the code's line number. A headless Blender started by bmcp stops when that bmcp ends.
 - **Paths**: every file read/write (open, save, import, export, render, look) is canonicalised and
   must sit under an allowed root (the current .blend folder, the work folder `BMCP_WORK` or
   `<bmcp home>/work`, bmcp's own `<bmcp home>/tmp`); roots come from Blender's side only, never

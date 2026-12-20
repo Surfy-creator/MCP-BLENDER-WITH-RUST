@@ -8,7 +8,7 @@ import bpy
 
 from . import pyexec
 
-SHOWN_LINES = 14
+SHOWN_LINES, WIDTH = 14, 100
 
 
 class Preferences(bpy.types.AddonPreferences):
@@ -46,7 +46,8 @@ class BMCP_OT_py_confirm(bpy.types.Operator):
         col.label(text=f"{len(lines)} lines, {len(code.encode())} bytes. It runs with your rights.",
                   icon="ERROR")
         for ln in lines[:SHOWN_LINES]:
-            col.label(text=ln[:110] or " ")
+            col.label(text=ln[:WIDTH] + (f" …(+{len(ln) - WIDTH} chars)" if len(ln) > WIDTH else "")
+                      if ln else " ")
         if len(lines) > SHOWN_LINES:
             col.label(text=f"… {len(lines) - SHOWN_LINES} more lines: Text Editor > "
                            f"{pyexec.PENDING_TEXT}")

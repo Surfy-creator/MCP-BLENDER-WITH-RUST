@@ -62,6 +62,29 @@ impl Home {
         }
     }
 
+    /// Starts `bmcp headless --py <py>` (its Blender lives as long as that bmcp); returns the
+    /// bmcp pid and the Blender session.
+    fn spawn_bmcp(&mut self, py: &str) -> (u32, session::Session) {
+        let child = Command::new(env!("CARGO_BIN_EXE_bmcp"))
+            .args(["headless", "--py", py])
+            .env("BMCP_HOME", &self.dir)
+            .env("BLENDER_EXE", blender_exe())
+            .env("BMCP_ADDON_PARENT", addon_parent())
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("start bmcp headless");
+        let pid = child.id();
+        self.blenders.push(child);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            if let Some(s) = session::list(&self.sessions()).into_iter().next() {
+                return (pid, s);
+            }
+            assert!(Instant::now() < deadline, "no session from bmcp headless");
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    }
+
     fn kill(&mut self, pid: u32) {
         let c = self.blenders.iter_mut().find(|c| c.id() == pid).unwrap();
         c.kill().unwrap();
@@ -385,26 +408,10 @@ fn reference_scenario_bytes() {
 #[test]
 #[ignore = "needs Blender: set BLENDER_EXE"]
 fn headless_blender_dies_with_bmcp() {
-    let home = Home::new("lifetime");
-    let mut parent = Command::new(env!("CARGO_BIN_EXE_bmcp"))
-        .args(["headless", "--py", "off"])
-        .env("BMCP_HOME", &home.dir)
-        .env("BLENDER_EXE", blender_exe())
-        .env("BMCP_ADDON_PARENT", addon_parent())
-        .stdout(Stdio::null())
-        .spawn()
-        .expect("start bmcp headless");
-    let deadline = Instant::now() + Duration::from_secs(60);
-    let session = loop {
-        if let Some(s) = session::list(&home.sessions()).into_iter().next() {
-            break s;
-        }
-        assert!(Instant::now() < deadline, "no session from bmcp headless");
-        std::thread::sleep(Duration::from_millis(200));
-    };
+    let mut home = Home::new("lifetime");
+    let (bmcp_pid, session) = home.spawn_bmcp("off");
     assert!(Client::connect(&session).is_ok());
-    parent.kill().expect("kill bmcp");
-    let _ = parent.wait();
+    home.kill(bmcp_pid);
     let deadline = Instant::now() + Duration::from_secs(15);
     while home
         .sessions()
@@ -520,4 +527,37 @@ fn compat_tools_against_real_blender() {
     // py is off in a headless Blender started without --py on.
     assert_eq!(replies[7]["result"]["isError"], true);
     assert!(text(7).contains("py is off"), "{}", text(7));
+}
+
+/// `bmcp headless --py on`: py and its compat name run code and answer `result`.
+#[test]
+#[ignore = "needs BLENDER_EXE"]
+fn py_on_through_mcp() {
+    let mut home = Home::new("pyon");
+    home.spawn_bmcp("on");
+    let call = |id: u32, name: &str, code: &str| {
+        json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+            "params":{"name":name,"arguments":{"code":code}}})
+    };
+    let replies = mcp_session(
+        &home,
+        &["--compat"],
+        &[
+            call(1, "py", "result = {'n': len(D.objects)}"),
+            call(
+                2,
+                "execute_blender_code",
+                "bpy.ops.mesh.primitive_monkey_add()\nresult = len(D.objects)",
+            ),
+            call(3, "py", "print('hi')\nraise ValueError('boom')"),
+        ],
+    );
+    let text = |i: usize| replies[i]["result"]["content"][0]["text"].as_str().unwrap();
+    for (i, r) in replies.iter().enumerate() {
+        eprintln!("reply {i}: {} bytes: {}", r.to_string().len(), text(i));
+    }
+    assert_eq!(text(0), r#"{"n":3}"#);
+    assert_eq!(text(1).trim(), "4");
+    assert_eq!(replies[2]["result"]["isError"], true);
+    assert_eq!(text(2), "ValueError: boom (line 2)");
 }
