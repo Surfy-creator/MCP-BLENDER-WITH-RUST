@@ -1,0 +1,133 @@
+//! The tool surface shared by the MCP server and the CLI: five tools, hand-written schemas
+//! (every byte here is loaded into the model's context at each session).
+
+use crate::bridge::Client;
+use serde_json::{Value, json};
+
+pub struct Tool {
+    pub name: &'static str,
+    /// Add-on op that serves the tool.
+    op: &'static str,
+    description: &'static str,
+    schema: &'static str,
+    read_only: bool,
+}
+
+pub const INSTRUCTIONS: &str = "Drives the Blender running on this PC. Read with scene, \
+change with one ops batch (one undo step), verify with scene fields; look only when a picture \
+is needed. help lists op names and args.";
+
+pub const TOOLS: [Tool; 5] = [
+    Tool {
+        name: "scene",
+        op: "scene",
+        description: "Read the scene: summary by default.",
+        schema: r#"{"type":"object","properties":{"filter":{"type":"string","description":"name glob or type"},"fields":{"type":"string","description":"comma list, see help scene"},"limit":{"type":"integer"},"since":{"type":"integer","description":"only changes after this rev"}}}"#,
+        read_only: true,
+    },
+    Tool {
+        name: "ops",
+        op: "batch",
+        description: "Run ops as one undo step: [[op,{args}],…].",
+        schema: r#"{"type":"object","properties":{"ops":{"type":"array","items":{"type":"array"}}},"required":["ops"]}"#,
+        read_only: false,
+    },
+    Tool {
+        name: "look",
+        op: "look",
+        description: "Picture of the view, saved to a file; inline:true returns a JPEG.",
+        schema: r#"{"type":"object","properties":{"camera":{"type":"string"},"max":{"type":"integer"},"inline":{"type":"boolean"}}}"#,
+        read_only: true,
+    },
+    Tool {
+        name: "py",
+        op: "py",
+        description: "Run Python (only if enabled in Blender); return data in `result`.",
+        schema: r#"{"type":"object","properties":{"code":{"type":"string"}},"required":["code"]}"#,
+        read_only: false,
+    },
+    Tool {
+        name: "help",
+        op: "help",
+        description: "List ops, or one op's args.",
+        schema: r#"{"type":"object","properties":{"op":{"type":"string"}}}"#,
+        read_only: true,
+    },
+];
+
+pub fn list() -> Value {
+    let tools: Vec<Value> = TOOLS
+        .iter()
+        .map(|t| {
+            let mut v = json!({
+                "name": t.name,
+                "description": t.description,
+                "inputSchema": serde_json::from_str::<Value>(t.schema).expect("valid schema"),
+            });
+            if t.read_only {
+                v["annotations"] = json!({"readOnlyHint": true});
+            }
+            v
+        })
+        .collect();
+    json!({ "tools": tools })
+}
+
+/// Runs a tool against the default Blender; the text is what both MCP and the CLI print.
+pub fn call(name: &str, args: Value) -> Result<String, String> {
+    let tool = TOOLS
+        .iter()
+        .find(|t| t.name == name)
+        .ok_or("unknown tool; tools: scene ops look py help")?;
+    let args = match args {
+        Value::Null => json!({}),
+        Value::Object(_) => args,
+        _ => return Err("arguments must be an object".into()),
+    };
+    Client::connect_default()
+        .and_then(|mut c| c.call(tool.op, args))
+        .map(render)
+        .map_err(|e| clip(&e, 200))
+}
+
+/// At most `max` bytes, cut on a character boundary.
+fn clip(s: &str, max: usize) -> String {
+    let mut end = s.len().min(max);
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    s[..end].to_string()
+}
+
+/// Strings as they are (the add-on already formats them compactly), everything else as
+/// minified JSON.
+pub fn render(v: Value) -> String {
+    match v {
+        Value::String(s) => s,
+        Value::Null => "ok".into(),
+        v => v.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn schemas_parse_and_list_is_deterministic() {
+        assert_eq!(list().to_string(), list().to_string());
+        assert_eq!(list()["tools"].as_array().unwrap().len(), 5);
+    }
+
+    #[test]
+    fn clip_keeps_utf8_whole() {
+        assert_eq!(clip("é", 1), "");
+        assert_eq!(clip("abc", 200), "abc");
+    }
+
+    #[test]
+    fn unknown_tool_is_one_line() {
+        let e = call("nope", Value::Null).unwrap_err();
+        assert!(e.starts_with("unknown tool") && !e.contains('\n'));
+    }
+}

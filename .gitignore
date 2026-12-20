@@ -10,3 +10,5 @@ dossier/video/*.webm
 __pycache__/
 *.pyc
 /.gate-*.log
+/.ruff_cache/
+/.claude/worktrees/

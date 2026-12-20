@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""bmcp Blender extension: serves authenticated bmcp clients on 127.0.0.1.
+
+GUI: `register()` starts the server and a timer that runs calls on the main thread.
+Headless (`blender --background`): `serve_blocking()`, because timers never run there."""
+
+import os
+
+from .server import Server
+
+_server = None
+
+
+def session_dir():
+    """Mirror of src/session.rs::dir()."""
+    home = os.environ.get("BMCP_HOME")
+    if not home and os.environ.get("LOCALAPPDATA"):
+        home = os.path.join(os.environ["LOCALAPPDATA"], "bmcp")
+    if not home:
+        home = os.path.join(os.path.expanduser("~"), ".local", "state", "bmcp")
+    return os.path.join(home, "sessions")
+
+
+def _execute(op, args):
+    from . import ops  # imports bpy: only ever called on Blender's main thread
+
+    return ops.run(op, args, _server)
+
+
+def _start():
+    global _server
+    if _server is None:
+        _server = Server(_execute, session_dir())
+
+
+def _stop():
+    global _server
+    if _server is not None:
+        _server.close()
+        _server = None
+
+
+def _tick():
+    if _server is not None:
+        _server.drain()
+    return 0.02
+
+
+def register():
+    import bpy
+
+    if bpy.app.background:
+        return  # headless scripts serve only when they call serve_blocking() themselves
+    _start()
+    bpy.app.timers.register(_tick, persistent=True)
+
+
+def unregister():
+    import bpy
+
+    if bpy.app.timers.is_registered(_tick):
+        bpy.app.timers.unregister(_tick)
+    _stop()
+
+
+def serve_blocking():
+    _start()
+    try:
+        _server.serve_forever()
+    finally:
+        _stop()

@@ -5,14 +5,14 @@ Rust binary `bmcp` (MCP stdio server + CLI + headless runner) ⇄ thin Python Bl
 Spec: `docs/02_Specification_v1.md`. Plan: `docs/03_Sprint-Plan.md`.
 
 ## Layout
-- `src/` — Rust crate `bmcp` (lib + bin): `proto` (framing, HMAC handshake), `bridge` (client),
-  `mcp` (JSON-RPC stdio), `cli`, `fmt` (compact output), `main.rs`.
+- `src/` — Rust crate `bmcp` (lib + bin): `mcp` (stdio JSON-RPC), `tools` (the 5 tools, shared
+  with the CLI), `proto` (framing, HMAC handshake), `session`
+  (session files), `bridge` (authenticated client), `headless` (Blender command), `main.rs` (CLI).
 - `tests/` — Rust integration tests; those needing Blender are `#[ignore]` and read `BLENDER_EXE`.
 - `addon/bmcp/` — Blender extension (`blender_manifest.toml`, Python). Tests: `addon/tests/`.
 - `docs/` — numbered docs `NN_Subject[_vN].md`. `dossier/` — delivery dossier.
+- `scripts/` — `gate.sh`, the batch gate. `.github/workflows/ci.yml` runs it on Linux and Windows.
 - Scratch never in the repo (`.pipeline/scratch/` is private and git-ignored).
-
-- `scripts/` — `gate.sh`, the batch gate.
 
 ## Commands
 - Gate (read its last line `GATE pass|fail …`): `BLENDER_EXE=<blender.exe> bash scripts/gate.sh`

@@ -1,0 +1,16 @@
+schema_version = "1.0.0"
+
+id = "bmcp"
+version = "0.1.0"
+name = "bmcp"
+tagline = "Secure, token-lean MCP bridge for AI assistants"
+maintainer = "Surfy-creator"
+type = "add-on"
+website = "https://github.com/Surfy-creator/MCP-BLENDER-WITH-RUST"
+tags = ["System"]
+blender_version_min = "4.2.0"
+license = ["SPDX:GPL-3.0-or-later"]
+
+[permissions]
+network = "Loopback-only listener for the local bmcp client"
+files = "Session file with the local key in the user profile"

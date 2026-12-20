@@ -1,0 +1,49 @@
+name: ci
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      PYTHON: python
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: rustfmt, clippy
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Tools (pinned)
+        shell: bash
+        run: |
+          cargo install cargo-audit --version 0.23.0 --locked
+          python -m pip install ruff==0.17.8
+      - name: gitleaks (pinned, checksum verified)
+        shell: bash
+        run: |
+          v=8.30.1; base=https://github.com/gitleaks/gitleaks/releases/download/v$v
+          if [ "$RUNNER_OS" = Windows ]; then f=gitleaks_${v}_windows_x64.zip; else f=gitleaks_${v}_linux_x64.tar.gz; fi
+          curl -sSfLO $base/$f
+          curl -sSfL $base/gitleaks_${v}_checksums.txt | grep " $f\$" | sha256sum -c -
+          mkdir -p "$HOME/bin"
+          if [ "$RUNNER_OS" = Windows ]; then 7z e -y -bso0 $f gitleaks.exe -o"$HOME/bin"; else tar -xzf $f -C "$HOME/bin" gitleaks; fi
+          rm $f && echo "$HOME/bin" >> "$GITHUB_PATH"
+      - name: Gate
+        shell: bash
+        run: bash scripts/gate.sh
