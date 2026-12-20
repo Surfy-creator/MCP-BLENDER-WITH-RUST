@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
 description = "Secure, token-lean MCP server and CLI for Blender"
-repository = "https://github.com/Surfy-creator/MCP-BLENDER-2027"
+repository = "https://github.com/Surfy-creator/MCP-BLENDER-WITH-RUST"
 publish = false
 
 [dependencies]
