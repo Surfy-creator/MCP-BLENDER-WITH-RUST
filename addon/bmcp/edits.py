@@ -21,6 +21,7 @@ MAX_VERTS = 200_000
 MAX_FACES = 400_000
 MAX_SEGMENTS = 256
 LIGHTS = ("POINT", "SUN", "SPOT", "AREA")
+MOD_LIMITS = {"levels": 6, "render_levels": 6, "count": 1000, "iterations": 100}
 MOD_TYPES = frozenset(bpy.types.Modifier.bl_rna.properties["type"].enum_items.keys())
 RNA_KINDS = {"BOOLEAN": "bool", "INT": "int", "FLOAT": "num", "STRING": "str"}
 
@@ -305,8 +306,8 @@ def coll(args):
     to: str — collection; created under the scene collection if missing
     move: bool — unlink it from its other collections (true)"""
     o = obj(want(args, "name", "str"))
+    move = want(args, "move", "bool", True)  # checked before a collection gets created
     target = _collection(want(args, "to", "str"))
-    move = want(args, "move", "bool", True)
     if o.name not in target.objects:
         target.objects.link(o)
     if move:
@@ -425,6 +426,9 @@ def mod(args):
     o = obj(want(args, "on", "str"))
     name, kind = want(args, "name", "str", None), want(args, "type", "str", None)
     values = want(args, "set", "dict", {})
+    for k, top in MOD_LIMITS.items():  # one call must not freeze Blender
+        if isinstance(values.get(k), int) and values[k] > top:
+            raise ValueError(f"{k} is at most {top}")
     apply = want(args, "apply", "bool", False)
     if apply:
         _check_own_mesh(o)
@@ -434,13 +438,21 @@ def mod(args):
     created = m is None
     if created:
         m = _new_modifier(o, kind, name)
+    old = {k: _copy(getattr(m, k)) for k in values if hasattr(m, k)}
     try:
         _set_props(m, values)
-    except Exception:
+        return _apply_modifier(o, m) if apply else m.name
+    except Exception:  # a failed op leaves the modifier as it was
         if created:
             o.modifiers.remove(m)
+        else:
+            for k, v in old.items():
+                setattr(m, k, v)
         raise
-    return _apply_modifier(o, m) if apply else m.name
+
+
+def _copy(v):
+    return v[:] if hasattr(v, "__len__") and not isinstance(v, str) else v
 
 
 def _new_modifier(o, kind, name):
@@ -601,14 +613,26 @@ def uv(args):
     avg, pack = want(args, "avg", "bool", False), want(args, "pack", "bool", False)
     steps = _uv_steps(method, margin, avg, pack)
     with _object_mode():
-        layer = o.data.uv_layers.active or o.data.uv_layers.new(name="UVMap", do_init=False)
-        layer.uv.foreach_set("vector", [0.0] * (2 * len(layer.uv)))  # a failed solve stays 0
-        with _isolated(o, "EDIT"):
-            for op, kw in steps:
-                _run(op, o, **kw)
-        area = _uv_area(o.data)
-    if area <= 0:
-        raise ValueError(f"{method} gave no UV area; a closed mesh needs seams: use smart")
+        me = o.data
+        created = me.uv_layers.active is None
+        layer = me.uv_layers.active or me.uv_layers.new(name="UVMap", do_init=False)
+        uv_name = layer.name  # layer references die with the mode switches below
+        saved = np.empty(2 * len(layer.uv))
+        layer.uv.foreach_get("vector", saved)
+        layer.uv.foreach_set("vector", np.zeros(len(saved)))  # a failed solve stays 0
+        try:
+            with _isolated(o, "EDIT"):
+                for op, kw in steps:
+                    _run(op, o, **kw)
+            area = _uv_area(me)
+            if area <= 0:
+                raise ValueError(f"{method} gave no UV area; a closed mesh needs seams: use smart")
+        except Exception:  # the user's UVs come back
+            if created:
+                me.uv_layers.remove(me.uv_layers[uv_name])
+            else:
+                me.uv_layers[uv_name].uv.foreach_set("vector", saved)
+            raise
     return f"area {num(area)}"
 
 

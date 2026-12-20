@@ -14,7 +14,9 @@ from .ops import edit, obj
 
 _ATTR = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
 _DENIED_NAMES = re.compile(r"path|dir|file|expression|script|module|bytecode|python|text", re.IGNORECASE)
-_DENIED_OWNERS = {"Driver", "DriverVariable", "DriverTarget", "Text", "FCurve", "Library"}
+_DENIED_OWNERS = {"Driver", "DriverVariable", "DriverTarget", "Text", "TextLine", "FCurve", "Library"}
+# OSL script nodes can read any file. (ID names are refused too: exporters write files by them.)
+_DENIED_PROPS = {"shading_system"}
 _DENIED_HEAD = re.compile(r"driver|animation_data|library", re.IGNORECASE)
 _DENIED_SUBTYPES = {"FILE_PATH", "DIR_PATH", "FILE_NAME", "BYTE_STRING"}
 MAX_STRING = 1024
@@ -78,6 +80,12 @@ def check_settable(owner, rna, *, object_pointers=False):
     """PermissionError unless `rna` on `owner` is safe to set from a request (shared with mod)."""
     if owner.bl_rna.identifier in _DENIED_OWNERS or type(owner).__name__ in _DENIED_OWNERS:
         raise PermissionError(f"{owner.bl_rna.identifier} properties are not settable")
+    # Reached through a pointer (script.lines[0].body): the owning datablock decides.
+    if type(getattr(owner, "id_data", None)).__name__ in _DENIED_OWNERS:
+        raise PermissionError("text blocks and libraries are not settable")
+    if rna.identifier in _DENIED_PROPS or (
+            rna.identifier == "name" and isinstance(owner, bpy.types.ID)):
+        raise PermissionError(f"{rna.identifier} is refused here (rename objects with rename)")
     if rna.type == "COLLECTION" or (rna.type == "POINTER" and not (
             object_pointers and rna.fixed_type.identifier == "Object")):
         raise PermissionError(f"{rna.identifier}: pointer and collection properties are not settable")

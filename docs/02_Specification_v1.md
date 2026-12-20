@@ -81,17 +81,22 @@ client, runs typed operations on the main thread, and holds the gated Python exe
 - **Indirect files**: a file bmcp loads can point elsewhere (glTF `uri`, `.mtl` maps, images,
   libraries and strips of a `.blend`). Right after `open`/`import`, the datablocks it created whose
   source sits outside the roots are removed — packed copies included, since an importer may pack
-  what it read — and the result says how many; after `open`, nodes and modifiers holding an
-  outside file (IES, OSL script, mesh cache, ocean…) are removed too. Files the user opens in
+  what it read — and the result says how many; after `open`, nodes and modifiers that read or
+  write an outside file are removed too — their nested settings included (IES, OSL script, mesh
+  cache, ocean, fluid/cloth/particle caches, geometry-nodes Import nodes, whose path may not come
+  from a link) — rigid-body caches stop reading from outside, and OSL is switched off. Exporters
+  write textures by image name: names are made plain file names during an export. Files the user opens in
   Blender are not touched. Limit: Blender reads a `.blend`'s linked libraries while opening it,
   before bmcp can act (their data is removed right after, but the files — network paths
   included — were reached): open only `.blend` files you trust.
   `.blend` files open with scripts disabled. `render` refuses while a File Output node writes
-  outside the roots; `look` renders with compositing and sequencer off. Both restore every render
+  outside the roots (its folder joined with its file name); `look` renders with compositing and sequencer off. Both restore every render
   setting they change.
 - **`prop`** (set an RNA property by path) cannot reach around `py` or the roots: pointer and
-  collection properties, file/dir subtypes, names like path/dir/file/expression/script/text, and
-  anything under drivers, animation data, libraries or text blocks are refused.
+  collection properties, file/dir subtypes, string names like path/dir/file/expression/script/text,
+  datablock names, the OSL switch, and anything under drivers, animation data, libraries or text
+  blocks (also when reached through a pointer) are refused. `mod set` applies the same guard and
+  caps the settings that could freeze Blender (subdivision levels, array count).
 - **No egress**: neither the add-on nor the server contains HTTP/URL code (gate grep).
 - `bpy` touched on the main thread only.
 

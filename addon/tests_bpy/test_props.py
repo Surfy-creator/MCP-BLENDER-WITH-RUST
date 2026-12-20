@@ -73,6 +73,20 @@ class PropTest(SceneTest):
                 batch(["mod", {"on": "Cube", "type": kind, "set": {key: value}}])
         self.assertEqual(len(bpy.data.objects["Cube"].modifiers), 0)
 
+    def test_text_through_pointers_names_and_osl_are_refused(self):
+        text = bpy.data.texts.new("s")
+        text.write("print(1)")
+        mat = bpy.data.objects["Cube"].data.materials[0]
+        mat.use_nodes = True
+        node = mat.node_tree.nodes.new("ShaderNodeScript")
+        node.mode, node.script = "INTERNAL", text
+        self.refused("Cube", 'active_material.node_tree.nodes["Script"].script.lines[0].body', "x")
+        self.assertEqual(text.lines[0].body, "print(1)")
+        self.refused("Cube", "name", "x")
+        self.refused("Cube", "active_material.name", "x")
+        if hasattr(bpy.context.scene, "cycles"):
+            self.refused("@scene", "cycles.shading_system", True)
+
     def test_bad_paths(self):
         for path in ["", "x" * 300, "location.", "nothing.at_all", "location[0]"]:
             self.refused("Cube", path, 1)

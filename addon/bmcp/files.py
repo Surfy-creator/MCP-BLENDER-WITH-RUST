@@ -9,6 +9,7 @@ only write inside the roots."""
 
 import base64
 import os
+import re
 from contextlib import contextmanager
 
 import bpy
@@ -77,27 +78,74 @@ def scrub_external(before=None):
 
 
 def _scrub_file_users(allowed):
-    """Nodes (IES, OSL script…) and modifiers (mesh cache, ocean…) holding an outside file."""
+    """Modifiers and nodes that read or write an outside file (mesh cache, fluid/cloth caches,
+    IES, OSL, geometry-nodes Import nodes…) are removed; OSL is switched off. Returns the count."""
     removed = 0
     for o in bpy.data.objects:
-        for m in [m for m in o.modifiers if _holds_outside_file(m, allowed)]:
+        for m in [m for m in o.modifiers if _reaches_outside(m, allowed)]:
             o.modifiers.remove(m)
             removed += 1
     owners = [*bpy.data.materials, *bpy.data.worlds, *bpy.data.lights, *bpy.data.node_groups]
     for owner in owners:
         tree = owner if isinstance(owner, bpy.types.NodeTree) else owner.node_tree
-        for node in [n for n in (tree.nodes if tree else ()) if _holds_outside_file(n, allowed)]:
+        for node in [n for n in (tree.nodes if tree else ()) if _node_reaches_outside(n, allowed)]:
             tree.nodes.remove(node)
+            removed += 1
+    for scene in bpy.data.scenes:
+        rbw = scene.rigidbody_world
+        if rbw and _reaches_outside(rbw.point_cache, allowed):
+            rbw.point_cache.use_external = False
+            removed += 1
+        if getattr(getattr(scene, "cycles", None), "shading_system", False):
+            scene.cycles.shading_system = False  # OSL scripts can read any file
             removed += 1
     return removed
 
 
-def _holds_outside_file(item, allowed):
-    for p in item.bl_rna.properties:
-        if p.type == "STRING" and p.subtype in {"FILE_PATH", "DIR_PATH"}:
-            raw = getattr(item, p.identifier, "")
+_PATH_SUBTYPES = {"FILE_PATH", "DIR_PATH"}
+
+
+def _reaches_outside(struct, allowed, depth=3, seen=None):
+    """A file or folder setting outside the roots in `struct` or the structs it holds."""
+    seen = set() if seen is None else seen
+    if struct is None or depth < 0 or struct.as_pointer() in seen:
+        return False
+    seen.add(struct.as_pointer())
+    for p in struct.bl_rna.properties:
+        if p.identifier == "rna_type":
+            continue
+        if p.type == "STRING" and p.subtype in _PATH_SUBTYPES:
+            raw = getattr(struct, p.identifier, "")
             if raw and not _within(bpy.path.abspath(raw), allowed):
                 return True
+        elif p.type in {"POINTER", "COLLECTION"} and not _is_id(p.fixed_type):
+            value = getattr(struct, p.identifier, None)
+            items = [value] if p.type == "POINTER" else list(value or ())[:64]
+            if any(_reaches_outside(v, allowed, depth - 1, seen) for v in items):
+                return True
+    return False
+
+
+def _is_id(rna):
+    """Datablocks are scrubbed on their own; the walk stays inside one owner."""
+    while rna is not None:
+        if rna.identifier == "ID":
+            return True
+        rna = rna.base
+    return False
+
+
+def _node_reaches_outside(node, allowed):
+    """Own settings, or a file-path input set outside the roots or fed by a link (unknown path)."""
+    if _reaches_outside(node, allowed, depth=1):
+        return True
+    for sock in node.inputs:
+        rna = sock.bl_rna.properties.get("default_value")
+        if rna is None or rna.type != "STRING" or rna.subtype not in _PATH_SUBTYPES:
+            continue
+        if sock.is_linked or (sock.default_value and not _within(
+                bpy.path.abspath(sock.default_value), allowed)):
+            return True
     return False
 
 
@@ -126,12 +174,10 @@ def _scrub_strips(allowed):
         ed = scene.sequence_editor
         if ed is None:
             continue
-        strips = getattr(ed, "strips_all", None) or getattr(ed, "sequences_all", [])
-        container = getattr(ed, "strips", None) or getattr(ed, "sequences", None)
-        for strip in list(strips):
+        for strip in list(ed.strips_all):
             files = _strip_files(strip)
-            if files and not all(_within(f, allowed) for f in files) and container is not None:
-                container.remove(strip)
+            if files and not all(_within(f, allowed) for f in files):
+                ed.strips.remove(strip)
                 removed += 1
     return removed
 
@@ -147,16 +193,13 @@ def _strip_files(strip):
 
 
 def _check_file_outputs():
-    trees = [g for g in bpy.data.node_groups]
-    trees += [s.compositing_node_group for s in bpy.data.scenes
-              if getattr(s, "compositing_node_group", None)]
     allowed = roots()
-    for tree in trees:
+    for tree in bpy.data.node_groups:  # the scenes' compositing trees are node groups too
         for node in tree.nodes:
             if node.bl_idname != "CompositorNodeOutputFile":
                 continue
-            target = getattr(node, "directory", None) or getattr(node, "base_path", "")
-            if not _within(bpy.path.abspath(target or "//"), allowed):
+            target = os.path.join(bpy.path.abspath(node.directory or "//"), node.file_name)
+            if not _within(target, allowed):
                 raise PermissionError(f"File Output node {node.name[:40]!r} writes outside the "
                                       "allowed folders; move it or remove it")
 
@@ -175,7 +218,7 @@ def save(args):
     with bpy.context.temp_override(**gui_override()):
         bpy.ops.wm.save_as_mainfile(filepath=p, copy=want(args, "copy", "bool", False),
                                     check_existing=False)
-    return p
+    return _short(p)
 
 
 @edit
@@ -195,7 +238,7 @@ def import_(args):
     p = confine(want(args, "path", "str"), must_exist=True, exts=set(IMPORTERS))
     before, blocks = set(bpy.data.objects), external_blocks()
     with bpy.context.temp_override(**gui_override()):
-        IMPORTERS[os.path.splitext(p)[1].lower()](p)
+        _blender_op(IMPORTERS[os.path.splitext(p)[1].lower()], p)
     new = sorted(o.name for o in set(bpy.data.objects) - before)
     names = ",".join(new[:8]) + (f",… +{len(new) - 8}" if len(new) > 8 else "")
     return _scrubbed(f"{len(new)} objects: {names}", scrub_external(blocks))
@@ -209,9 +252,37 @@ def export(args):
     p = confine(want(args, "path", "str"), exts=set(EXPORTERS))
     names = want(args, "names", "list", None)
     chosen = [obj(n) for n in names] if names else list(bpy.context.visible_objects)
-    with _selection(chosen), bpy.context.temp_override(**gui_override()):
-        EXPORTERS[os.path.splitext(p)[1].lower()](p)
+    with _selection(chosen), _safe_image_names(), bpy.context.temp_override(**gui_override()):
+        _blender_op(EXPORTERS[os.path.splitext(p)[1].lower()], p)
     return f"{_short(p)}: {len(chosen)} objects"
+
+
+_UNSAFE = re.compile(r"[^\w\-. ]")
+
+
+@contextmanager
+def _safe_image_names():
+    """Exporters write textures as <folder>/<image name>.<ext>: names become plain file names."""
+    old = {}
+    for img in bpy.data.images:
+        safe = _UNSAFE.sub("_", img.name).strip(". ") or "image"
+        if safe != img.name:
+            old[img] = img.name
+            img.name = safe
+    try:
+        yield
+    finally:
+        for img, name in old.items():
+            img.name = name
+
+
+def _blender_op(fn, *a):
+    """Runs an importer/exporter; its errors come back as their last line, not a traceback."""
+    try:
+        fn(*a)
+    except RuntimeError as e:
+        lines = [x.strip() for x in str(e).splitlines() if x.strip()]
+        raise RuntimeError(lines[-1] if lines else "failed") from None
 
 
 @edit
@@ -231,9 +302,10 @@ def render(args):
 
 def _render_settings(scene, args, path):
     r = scene.render
-    w, h = want(args, "res", "list", [r.resolution_x, r.resolution_y])
-    if not all(isinstance(v, int) and 16 <= v <= 8192 for v in (w, h)):
+    res = want(args, "res", "list", [r.resolution_x, r.resolution_y])
+    if len(res) != 2 or not all(isinstance(v, int) and 16 <= v <= 8192 for v in res):
         raise ValueError("res must be [w, h], 16..8192")
+    w, h = res
     s = {
         "render.filepath": path,
         "render.use_file_extension": False,
@@ -252,11 +324,15 @@ def _render_settings(scene, args, path):
         if hasattr(scene, "cycles"):
             s["cycles.samples"] = samples
     if "camera" in args:
-        cam = obj(want(args, "camera", "str"))
-        if cam.type != "CAMERA":
-            raise ValueError(f"{cam.name[:40]} is not a camera")
-        s["camera"] = cam
+        s["camera"] = _camera(args)
     return s
+
+
+def _camera(args):
+    cam = obj(want(args, "camera", "str"))
+    if cam.type != "CAMERA":
+        raise ValueError(f"{cam.name[:40]} is not a camera")
+    return cam
 
 
 @contextmanager
@@ -323,10 +399,7 @@ def look(args, server):
         "render.use_sequencer": False,
     }
     if "camera" in args:
-        cam = obj(want(args, "camera", "str"))
-        if cam.type != "CAMERA":
-            raise ValueError(f"{cam.name[:40]} is not a camera")
-        settings["camera"] = cam
+        settings["camera"] = _camera(args)
     view = gui_override()
     with _restored(scene, settings):
         if view and "camera" not in args:

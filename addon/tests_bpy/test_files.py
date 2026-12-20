@@ -54,6 +54,10 @@ class FilesTest(SceneTest):
             before = len(bpy.data.objects)
             out = batch(["import", {"path": "cube" + ext}])
             self.assertGreater(len(bpy.data.objects), before, f"{ext}: {out}")
+        self.refused(["export", {"path": "cube.dae"}])
+        self.refused(["export", {"path": "cube.glb", "names": ["Nope"]}])
+        self.refused(["export", {"path": os.path.join(self.outside, "c.glb")}])
+        self.assertFalse(os.listdir(self.outside))
         self.refused(["import", {"path": "missing.glb"}])
         self.refused(["import", {"path": self.secret_png()}])
 
@@ -135,6 +139,55 @@ class FilesTest(SceneTest):
         setattr(node, attr, self.outside)
         self.assertIn("File Output", self.refused(["render", {"path": "r.png", "res": [32, 32]}]))
         self.assertFalse(os.listdir(self.outside))
+
+    def test_file_output_name_cannot_climb_out(self):
+        tree = bpy.data.node_groups.new("comp", "CompositorNodeTree")
+        bpy.context.scene.compositing_node_group = tree
+        node = tree.nodes.new("CompositorNodeOutputFile")
+        node.directory, node.file_name = self.work, os.path.join("..", "..", "outside", "fo")
+        self.assertIn("File Output", self.refused(["render", {"path": "r.png", "res": [32, 32]}]))
+        self.assertFalse(os.listdir(self.outside))
+
+    def test_render_and_save_answers(self):
+        self.assertIn("res must be", self.refused(["render", {"path": "r.png", "res": [10, 20, 30]}]))
+        self.assertEqual(batch(["save", {"path": "s.blend", "copy": True}]), "0 save: s.blend")
+
+    def test_gltf_export_keeps_textures_inside(self):
+        mat = bpy.data.objects["Cube"].data.materials[0]
+        mat.use_nodes = True
+        tex = mat.node_tree.nodes.new("ShaderNodeTexImage")
+        tex.image = bpy.data.images.new("t", 4, 4)
+        mat.node_tree.links.new(tex.outputs[0], mat.node_tree.nodes["Principled BSDF"].inputs[0])
+        evil = os.path.join("..", "..", "outside", "rel")
+        for name in (evil, os.path.join(self.outside, "abs")):
+            tex.image.name = name
+            given = tex.image.name
+            batch(["export", {"path": "t.gltf", "names": ["Cube"]}])
+            self.assertEqual(tex.image.name, given)  # restored after the export
+        self.assertFalse(os.listdir(self.outside))
+        self.assertTrue([f for f in os.listdir(self.work) if f.endswith(".png")])
+
+    def test_open_drops_nested_caches_import_nodes_and_osl(self):
+        cube = bpy.data.objects["Cube"]
+        fluid = cube.modifiers.new("fluid", "FLUID")
+        fluid.fluid_type = "DOMAIN"
+        fluid.domain_settings.cache_directory = self.outside
+        group = bpy.data.node_groups.new("gn", "GeometryNodeTree")
+        stl = group.nodes.new("GeometryNodeImportSTL")
+        stl.inputs["Path"].default_value = os.path.join(self.outside, "s.stl")
+        linked = group.nodes.new("GeometryNodeImportOBJ")
+        group.links.new(group.nodes.new("FunctionNodeInputString").outputs[0], linked.inputs["Path"])
+        group.use_fake_user = True
+        if hasattr(bpy.context.scene, "cycles"):
+            bpy.context.scene.cycles.shading_system = True
+        batch(["save", {"path": "n.blend", "copy": True}])
+        out = batch(["open", {"path": "n.blend"}])
+        self.assertIn("outside files unlinked", out)
+        self.assertFalse(bpy.data.objects["Cube"].modifiers)
+        kinds = {n.bl_idname for n in bpy.data.node_groups["gn"].nodes}
+        self.assertFalse(kinds & {"GeometryNodeImportSTL", "GeometryNodeImportOBJ"})
+        if hasattr(bpy.context.scene, "cycles"):
+            self.assertFalse(bpy.context.scene.cycles.shading_system)
 
     def test_look_headless(self):
         r = bpy.context.scene.render

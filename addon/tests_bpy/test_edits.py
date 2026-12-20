@@ -220,6 +220,17 @@ class TransformTest(EditsTest):
         self.assertEqual(len(bpy.data.objects["Light"].users_collection), 2)
         self.fails(["coll", {"name": "Cube"}], text="missing arg 'to'")
 
+    def test_coll_bad_move_creates_nothing(self):
+        before = len(bpy.data.collections)
+        self.fails(["coll", {"name": "Cube", "to": "New", "move": "yes"}], text="move must be")
+        self.assertEqual(len(bpy.data.collections), before)
+
+    def test_dup_bad_args(self):
+        before = self.objects()
+        self.fails(["dup", {"name": "Nope"}], text="Nope")
+        self.fails(["dup", {"name": "Cube", "as": 3}], text="as must be")
+        self.assertEqual(self.objects(), before)
+
     def test_sel(self):
         batch(["sel", {"names": ["Cube", "Light"], "active": "Light"}])
         layer = bpy.context.view_layer
@@ -289,6 +300,15 @@ class ModifierTest(EditsTest):
                    ["mod", {"on": "Cube", "type": "BEVEL", "apply": True}], text="shares its mesh")
         self.assertEqual(len(bpy.data.objects["Cube"].modifiers), 0)
 
+    def test_failed_apply_leaves_modifiers_as_they_were(self):
+        cube = bpy.data.objects["Cube"]
+        self.fails(["mod", {"on": "Cube", "type": "BOOLEAN", "apply": True}])
+        self.assertEqual(len(cube.modifiers), 0)
+        batch(["mod", {"on": "Cube", "type": "BOOLEAN", "set": {"solver": "EXACT"}}])
+        self.fails(["mod", {"on": "Cube", "name": "Boolean", "set": {"solver": "FLOAT"}, "apply": True}])
+        self.assertEqual(cube.modifiers["Boolean"].solver, "EXACT")
+        self.fails(["mod", {"on": "Cube", "type": "SUBSURF", "set": {"levels": 11}}], text="at most 6")
+
     def test_bad_args_leave_no_modifier(self):
         cube = bpy.data.objects["Cube"]
         self.fails(["mod", {"on": "Cube", "type": "BEVEL", "set": {"widht": 1}}],
@@ -331,6 +351,8 @@ class MeshOpsTest(EditsTest):
         self.assertTrue(outward(cube))
         batch(["normals", {"on": "Cube", "inside": True}])
         self.assertTrue(all(p.normal.dot(p.center) < 0 for p in cube.data.polygons))
+        self.fails(["normals", {"on": "Light"}], text="not a mesh")
+        self.fails(["normals", {"on": "Cube", "inside": "yes"}], text="inside must be")
 
     def test_apply_keeps_world_geometry_and_children(self):
         batch(["add", {"type": "empty", "name": "Kid", "loc": [3, 0, 0]}],
@@ -382,6 +404,13 @@ class UvTest(EditsTest):
     def test_failed_unwrap_is_an_error(self):
         self.fails(["mesh", {"name": "Tet", "verts": TETRA, "faces": TETRA_FACES}],
                    ["uv", {"on": "Tet", "method": "unwrap"}], text="needs seams")
+
+    def test_failed_unwrap_keeps_the_users_uvs(self):
+        me = bpy.data.objects["Cube"].data
+        old = uv_area(me)
+        self.fails(["uv", {"on": "Cube", "method": "unwrap"}], text="needs seams")
+        self.assertAlmostEqual(uv_area(me), old, places=6)
+        self.assertEqual(len(me.uv_layers), 1)
 
     def test_bad_args(self):
         self.fails(["uv", {"on": "Cube", "method": "sphere"}], text="method must be")
